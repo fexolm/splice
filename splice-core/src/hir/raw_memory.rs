@@ -13,6 +13,8 @@ pub enum RawMemory {
     Add(ScalarType),
     Read(ScalarType),
     Write(ScalarType),
+    StoreI32Vector,
+    GatherI32Vector,
     Address,
 }
 
@@ -27,6 +29,9 @@ impl RawMemory {
             Self::Add(_) => &[RawPtr, INDEX],
             Self::Address | Self::Read(_) => &[RawPtr],
             Self::Write(ty) => ty.raw_store_operands(),
+            Self::StoreI32Vector | Self::GatherI32Vector => {
+                &[RawPtr, ValueType::Vector(ScalarType::I32)]
+            }
         }
     }
 
@@ -35,7 +40,8 @@ impl RawMemory {
             Self::Alloc | Self::Realloc | Self::Add(_) => Some(ValueType::RawPtr),
             Self::Read(ty) => Some(ValueType::Scalar(ty)),
             Self::Address => Some(ValueType::Scalar(ScalarType::Index)),
-            Self::Dealloc | Self::Write(_) => None,
+            Self::GatherI32Vector => Some(ValueType::Vector(ScalarType::I32)),
+            Self::Dealloc | Self::Write(_) | Self::StoreI32Vector => None,
         }
     }
 

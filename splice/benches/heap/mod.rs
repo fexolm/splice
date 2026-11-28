@@ -1,6 +1,11 @@
 use criterion::Criterion;
-use splice::{Codegen, Executable, kernel};
+use splice::{BuildError, Codegen, Executable, kernel};
 use std::hint::black_box;
+
+mod kernel;
+#[cfg(target_arch = "x86_64")]
+mod native;
+use kernel::probe_simd;
 
 #[allow(clippy::needless_range_loop)]
 #[kernel]
@@ -42,6 +47,15 @@ pub fn compare(c: &mut Criterion) {
     c.bench_function("heap_probe/call/rust", |b| {
         b.iter(|| probe(black_box(&src), black_box(&order), black_box(19)))
     });
+    #[cfg(target_arch = "x86_64")]
+    if splice::Target::host().is_ok_and(|target| target.vector_bytes() == 64)
+        && is_x86_feature_detected!("avx512f")
+    {
+        // SAFETY: AVX-512F was detected and order is a permutation of valid indices.
+        let call = || unsafe { native::probe(black_box(&src), black_box(&order), black_box(19)) };
+        assert_eq!(call(), expected);
+        c.bench_function("heap_probe/simd/call/rust_avx512", |b| b.iter(&call));
+    }
     backend::<splice::lancy::Lancy>(c, "lancy", &src, &order, expected);
     backend::<splice::cranelift::Cranelift>(c, "cranelift", &src, &order, expected);
     backend::<splice::llvm::LlvmManualSimd>(c, "llvm_manual_simd", &src, &order, expected);
@@ -55,16 +69,13 @@ fn backend<B: Codegen<Output: Executable>>(
     expected: i32,
 ) {
     let portable = probe::ir().unwrap();
-    let build = || probe::build::<B>(probe::BuildArgs {});
-    let compile = || B::compile(&portable);
-    let mut group = c.benchmark_group(format!("heap_probe/{name}"));
-    super::bench_compile(&mut group, "build", build);
-    super::bench_compile(&mut group, "portable", compile);
-    for (label, code) in [
-        ("call_staged", build().unwrap()),
-        ("call_portable", compile().unwrap()),
-    ] {
-        let call = || {
+    compare_kernel(
+        c,
+        format!("heap_probe/{name}"),
+        expected,
+        || probe::build::<B>(probe::BuildArgs {}),
+        || B::compile(&portable),
+        |code| {
             // SAFETY: the permutation was constructed from valid indices.
             unsafe {
                 code.call_unchecked(probe::CallArgs {
@@ -74,7 +85,45 @@ fn backend<B: Codegen<Output: Executable>>(
                 })
                 .unwrap()
             }
-        };
+        },
+    );
+    let portable = probe_simd::ir().unwrap();
+    compare_kernel(
+        c,
+        format!("heap_probe/simd/{name}"),
+        expected,
+        || probe_simd::build::<B>(probe_simd::BuildArgs {}),
+        || B::compile(&portable),
+        |code| {
+            // SAFETY: the permutation uses valid indices and both lengths fit i32.
+            unsafe {
+                code.call_unchecked(probe_simd::CallArgs {
+                    src: black_box(src),
+                    order: black_box(order),
+                    seed: black_box(19),
+                })
+                .unwrap()
+            }
+        },
+    );
+}
+
+fn compare_kernel<K>(
+    c: &mut Criterion,
+    name: String,
+    expected: i32,
+    build: impl Fn() -> Result<K, BuildError>,
+    compile: impl Fn() -> Result<K, BuildError>,
+    call: impl Fn(&K) -> i32,
+) {
+    let mut group = c.benchmark_group(name);
+    super::bench_compile(&mut group, "build", &build);
+    super::bench_compile(&mut group, "portable", &compile);
+    for (label, code) in [
+        ("call_staged", build().unwrap()),
+        ("call_portable", compile().unwrap()),
+    ] {
+        let call = || call(&code);
         assert_eq!(call(), expected);
         group.bench_function(label, |b| b.iter(&call));
     }

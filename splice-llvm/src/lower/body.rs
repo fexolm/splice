@@ -870,6 +870,19 @@ impl<'a, 'ctx> Body<'a, 'ctx> {
                     b.build_load(scalar_type(self.ctx, ty), base, "")?
                 }
             }
+            StoreI32Vector => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let value = self.value(args[1])?.into_vector_value();
+                b.build_store(base, value)?
+                    .set_alignment(4)
+                    .expect("i32 alignment");
+                return Ok(());
+            }
+            GatherI32Vector => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let indices = self.value(args[1])?.into_vector_value();
+                self.gather_i32_ptr(base, indices)?.into()
+            }
             Write(ty) => {
                 let base = self.value(args[0])?.into_pointer_value();
                 let mut value = self.value(args[1])?;

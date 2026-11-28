@@ -1042,6 +1042,36 @@ enum Lanes<'a> {
     Indexed(&'a [Value]),
 }
 
+pub(super) fn raw_i32(
+    b: &mut FunctionBuilder<'_>,
+    m: Machine,
+    vars: &Registers,
+    dst: Option<Reg>,
+    args: &[Reg],
+) {
+    let data = b.use_var(vars.get(args[0])[0]);
+    let lanes: Chunks = vars.get(args[1]).iter().map(|&v| b.use_var(v)).collect();
+    let zero = b.ins().iconst(I64, 0);
+    let mut memory = Memory {
+        m,
+        data,
+        element: ScalarType::I32,
+        address: Lanes::Contiguous(zero),
+        mask: None,
+        values: None,
+        fallback: None,
+    };
+    if let Some(dst) = dst {
+        memory.address = Lanes::Indexed(&lanes);
+        for (&var, value) in vars.get(dst).iter().zip(memory.ordered(b)) {
+            b.def_var(var, value);
+        }
+    } else {
+        memory.values = Some(&lanes);
+        memory.full(b);
+    }
+}
+
 /// One unchecked access: every lane it touches is in bounds.
 struct Memory<'a> {
     m: Machine,

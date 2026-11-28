@@ -268,6 +268,22 @@ impl Lane<u32> {
 
 impl Lane<i32> {
     intrinsic! {
+        /// Write every lane to consecutive elements starting at `dst`.
+        ///
+        /// # Safety
+        /// `dst` must be aligned for `i32` and valid for writing
+        /// `Self::element_width()` consecutive elements. They may be uninitialized.
+        pub unsafe fn store_ptr(self, dst: *mut i32)
+    }
+    intrinsic! {
+        /// Read one element at each index relative to `src`.
+        ///
+        /// # Safety
+        /// `src` must be aligned for `i32`, every index must be nonnegative,
+        /// and each indexed element must be initialized and valid for reading.
+        pub unsafe fn gather_ptr(src: *const i32, indices: Self) -> Self
+    }
+    intrinsic! {
         /// Rotate each lane's bits left by a known count modulo 32.
         pub fn rotate_left(self, count: u32) -> Self
     }

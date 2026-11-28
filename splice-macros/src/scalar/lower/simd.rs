@@ -364,7 +364,7 @@ impl Lower<'_> {
         let call = (sig.lower)(&operands);
         let call = emit!({
             #[allow(unused_imports)]
-            use #hir::{Intrinsic as __SpliceIntrinsic, Simd as __SpliceSimd, SimdOp as __SpliceOp};
+            use #hir::{Intrinsic as __SpliceIntrinsic, RawMemory as __SpliceRaw, Simd as __SpliceSimd, SimdOp as __SpliceOp};
             #[allow(unused_imports)]
             use #root::std::intrinsics::simd::Shuffle as __SpliceShuffle;
             let __splice_element = #element;
@@ -397,6 +397,7 @@ impl Lower<'_> {
                 }
                 Ok(value.code)
             }
+            Param::I32Ptr => self.operand(arg, Scalar::RawPtr(Primitive::I32)),
             Param::Splat => {
                 let value = self.expr(arg)?;
                 // A runtime scalar splats to lanes of its type.
@@ -574,6 +575,7 @@ impl Lower<'_> {
                 self.lower_simd_method(sig, elem, value, &call, hint)?
             } else {
                 let inferred = match (sig.params.first(), c.args.first()) {
+                    (Some(Param::I32Ptr), _) => Some(Elem::I32),
                     (Some(Param::Buffer), Some(arg)) => match self.expr(arg)?.stage {
                         Stage::Buffer(b) => Some(b.elem),
                         _ => return err(arg, "expected a runtime buffer"),

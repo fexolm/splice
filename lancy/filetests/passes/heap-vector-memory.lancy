@@ -1,0 +1,30 @@
+# Use one vector in a naturally aligned heap allocation. The gather reads
+# the stores through variable indices, so the store must stay before it.
+fn main(src:ptr indices:ptr seed:i32) -> i32
+  zero = literal usize 0
+  four = literal usize 4
+  width = lanes i32
+  wide = cast usize width
+  size = mul wide four
+  heap = heap_call alloc zero size four zero
+  data = load vec.i32 src
+  bias = splat seed
+  added = add data bias
+  store heap added
+  ids = load vec.i32 indices
+  enabled = const -1
+  mask = splat enabled
+  inactive = const 0
+  fallback = splat inactive
+  gathered = maskedload heap ids mask fallback
+  sum = reduce add gathered
+  freed = heap_call dealloc heap size four zero
+  ret sum
+
+@opt check: heap_call alloc
+@opt check: load vec.i32
+@opt check: vec.i32 = add
+@opt check: store
+@opt check: maskedload
+@opt check: reduce add
+@opt check: heap_call dealloc

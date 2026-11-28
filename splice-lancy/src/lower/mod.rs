@@ -1131,6 +1131,11 @@ impl KernelBuilder for Builder {
                 Op::Bin(hir::Binary::Ne, byte, zero)
             }
             Read(ty) => Op::Load(scalar_type(ty), self.read(args[0])),
+            StoreI32Vector => Op::Store(self.read(args[0]), self.read(args[1])),
+            GatherI32Vector => {
+                let (base, indices) = (self.read(args[0]), self.read(args[1]));
+                self.gather_i32(base, indices)
+            }
             Write(ty) => {
                 let ptr = self.read(args[0]);
                 let value = self.read(args[1]);

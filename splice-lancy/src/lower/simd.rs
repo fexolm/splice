@@ -486,6 +486,19 @@ impl memory::Primitives for Builder {
 }
 
 impl Builder {
+    pub(super) fn gather_i32(&mut self, base: Value, indices: Value) -> Op {
+        let mask = self.splat_bits(Lane::I32, u64::MAX);
+        let passthrough = self.splat_bits(Lane::I32, 0);
+        Op::Simd(V::MaskedLoad {
+            address: VectorAddress {
+                base,
+                indices: Some(indices),
+            },
+            mask,
+            passthrough,
+        })
+    }
+
     /// The address of the lanes at `at` in the slice.
     fn vector_address(&mut self, s: Region, at: Address<Value, Value>) -> VectorAddress {
         let e = s.element;

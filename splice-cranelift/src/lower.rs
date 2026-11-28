@@ -236,6 +236,10 @@ pub(super) fn emit(
             }
             Instr::RawMemory { dst, op, ref args } => {
                 use splice_core::hir::RawMemory::*;
+                if matches!(op, StoreI32Vector | GatherI32Vector) {
+                    simd::raw_i32(&mut b, m, &vars, dst, args);
+                    continue;
+                }
                 let args: Vec<_> = args.iter().map(|&reg| b.use_var(var(reg))).collect();
                 let result = match op {
                     Alloc | Realloc | Dealloc => {
@@ -271,6 +275,7 @@ pub(super) fn emit(
                         b.ins().store(MemFlags::trusted(), args[1], args[0], 0);
                         None
                     }
+                    StoreI32Vector | GatherI32Vector => unreachable!(),
                 };
                 if let Some(dst) = dst {
                     b.def_var(var(dst), result.expect("a validated raw memory result"));

@@ -1,7 +1,14 @@
+use splice::std::intrinsics::simd::Lane;
 use splice::{BuildOptions, CallError, Codegen, Executable, Mode, SignatureError, Trap, kernel};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, RefCell};
 use std::ptr;
+
+#[path = "../benches/heap/kernel.rs"]
+mod heap_benchmark;
+#[cfg(target_arch = "x86_64")]
+#[path = "../benches/heap/native.rs"]
+mod heap_native;
 
 const ALIGN: usize = 4096;
 const OLD: usize = 32;
@@ -255,6 +262,162 @@ fn heap_loops_preserve_aliasing_and_the_scalar_tail() {
         let options = BuildOptions::host(mode).unwrap();
         splice_testkit::each_backend!(B => check::<B>(options));
     }
+}
+
+#[test]
+fn heap_simd_gather_matches_wrapping_sum_with_repeated_indices() {
+    use heap_benchmark::probe_simd;
+
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = probe_simd::ir_with_options(options).unwrap();
+        for code in [
+            probe_simd::build_with_options::<B>(options, probe_simd::BuildArgs {}).unwrap(),
+            B::compile_with_options(&ir, options).unwrap(),
+        ] {
+            #[repr(align(64))]
+            struct Aligned([i32; 36]);
+            let input = Aligned(std::array::from_fn(|i| {
+                if i.is_multiple_of(2) {
+                    i32::MAX - i as i32
+                } else {
+                    i32::MIN + i as i32
+                }
+            }));
+            for (source_len, order_len) in [
+                (0, 0),
+                (1, 0),
+                (1, 17),
+                (15, 16),
+                (16, 15),
+                (16, 16),
+                (17, 1),
+                (17, 17),
+                (31, 32),
+                (32, 31),
+                (33, 35),
+            ] {
+                let src = &input.0[1..1 + source_len];
+                let order = Aligned(std::array::from_fn(|i| {
+                    if i % 3 == 0 {
+                        0
+                    } else {
+                        source_len.saturating_sub(1) as i32
+                    }
+                }));
+                let order = &order.0[1..1 + order_len];
+                let seed = i32::MAX;
+                let expected = order.iter().fold(0i32, |sum, &at| {
+                    sum.wrapping_add(src[at as usize].wrapping_add(seed))
+                });
+                #[cfg(target_arch = "x86_64")]
+                if is_x86_feature_detected!("avx512f") {
+                    // SAFETY: AVX-512F was detected and each index is valid.
+                    assert_eq!(unsafe { heap_native::probe(src, order, seed) }, expected);
+                }
+                let args = || probe_simd::CallArgs { src, order, seed };
+                assert!(matches!(
+                    code.call(args()),
+                    Err(CallError::Signature(SignatureError::UnsafeKernel))
+                ));
+                // SAFETY: all indices are in bounds and both lengths fit i32.
+                let got = unsafe { code.call_unchecked(args()) };
+                assert_eq!(
+                    got,
+                    Ok(expected),
+                    "source length {source_len}, order length {order_len}"
+                );
+            }
+        }
+    }
+
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
+
+#[kernel]
+fn heap_simd_round_trip(input: &[i32], indices: &[i32], output: &mut [i32]) -> bool {
+    let width = Lane::<i32>::element_width();
+    // SAFETY: the caller provides one vector of elements and valid indices.
+    // One extra slot lets the vector start a single i32 into the allocation.
+    unsafe {
+        let layout = std::alloc::Layout::from_size_align((width + 1) * 4, 64).unwrap();
+        let allocation = std::alloc::alloc(layout);
+        if allocation.is_null() {
+            return false;
+        }
+        let data = allocation.cast::<i32>().add(1);
+        Lane::load(input, 0).store_ptr(data);
+        let result = Lane::<i32>::gather_ptr(data, Lane::load(indices, 0));
+        std::alloc::dealloc(allocation, layout);
+        result.store(output, 0);
+        true
+    }
+}
+
+#[test]
+fn heap_simd_gather_preserves_each_lane() {
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = heap_simd_round_trip::ir_with_options(options).unwrap();
+        let width = options.target.vector_bytes() / size_of::<i32>();
+        let input: Vec<_> = (100..100 + width as i32).collect();
+        let indices: Vec<_> = (0..width)
+            .map(|i| {
+                if i % 3 == 1 {
+                    1
+                } else {
+                    (width - 1 - i) as i32
+                }
+            })
+            .collect();
+        let expected: Vec<_> = indices.iter().map(|&i| input[i as usize]).collect();
+        for code in [
+            heap_simd_round_trip::build_with_options::<B>(
+                options,
+                heap_simd_round_trip::BuildArgs {},
+            )
+            .unwrap(),
+            B::compile_with_options(&ir, options).unwrap(),
+        ] {
+            let mut output = vec![-1; width + 2];
+            // SAFETY: all buffers hold a full vector and each index is in bounds.
+            let got = unsafe {
+                code.call_unchecked(heap_simd_round_trip::CallArgs {
+                    input: &input,
+                    indices: &indices,
+                    output: &mut output[1..],
+                })
+            };
+            assert_eq!(got, Ok(true));
+            assert_eq!(&output[1..=width], expected);
+            assert_eq!((output[0], output[width + 1]), (-1, -1));
+        }
+    }
+
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn llvm_heap_simd_emits_element_aligned_store_and_vector_gather() {
+    let ir = heap_benchmark::probe_simd::ir().unwrap();
+    let target = &ir.options().target;
+    let lanes = target.vector_bytes() / size_of::<i32>();
+    let text = splice::llvm::to_llvm_ir(&ir, target).unwrap();
+    let store = format!("store <{lanes} x i32>");
+    assert!(
+        text.lines()
+            .any(|line| line.contains(&store) && line.ends_with("align 4")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("llvm.masked.gather.v{lanes}i32")),
+        "{text}"
+    );
 }
 
 #[allow(unused_assignments)]

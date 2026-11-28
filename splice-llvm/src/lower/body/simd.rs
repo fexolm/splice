@@ -589,9 +589,17 @@ impl<'ctx> Body<'_, 'ctx> {
         s: Region,
         at: Address<IntValue<'ctx>, VectorValue<'ctx>>,
     ) -> Built<BasicValueEnum<'ctx>> {
+        self.lane_address_from(self.slice(s.slice)?.data, s.element, at)
+    }
+
+    fn lane_address_from(
+        &self,
+        data: inkwell::values::PointerValue<'ctx>,
+        element: ScalarType,
+        at: Address<IntValue<'ctx>, VectorValue<'ctx>>,
+    ) -> Built<BasicValueEnum<'ctx>> {
         let ir = self.builder;
-        let el = element_type(self.ctx, s.element);
-        let data = self.slice(s.slice)?.data;
+        let el = element_type(self.ctx, element);
         Ok(match at {
             // SAFETY: plain GEP computes the address without accessing
             // memory or asserting in-bounds; `memory::lower` checks each use.
@@ -602,14 +610,14 @@ impl<'ctx> Body<'_, 'ctx> {
                 // never dereferenced.
                 // A `u32` index can pass `i32::MAX` in a longer slice:
                 // GEP sign-extends, so it takes 64-bit offsets.
-                let offset_type = if s.element.index() == ScalarType::U32 {
+                let offset_type = if element.index() == ScalarType::U32 {
                     self.ctx.i64_type()
                 } else {
-                    self.index_type(s.element)
+                    self.index_type(element)
                 };
                 let offsets = ir.build_int_z_extend_or_bit_cast(
                     indices,
-                    offset_type.vec_type(self.lanes(s.element)),
+                    offset_type.vec_type(self.lanes(element)),
                     "offsets",
                 )?;
                 // Inkwell's build_gep accepts scalar indices. LLVM GEP also
@@ -670,15 +678,63 @@ impl<'ctx> Body<'_, 'ctx> {
     fn masked_intrinsic(
         &self,
         name: &'static str,
-        s: Region,
+        element: ScalarType,
         address: BasicValueEnum<'ctx>,
     ) -> Built<(
         inkwell::values::FunctionValue<'ctx>,
         BasicMetadataValueEnum<'ctx>,
     )> {
-        let ty = vector_type(self.ctx, self.machine.vector_bytes, s.element);
+        let ty = vector_type(self.ctx, self.machine.vector_bytes, element);
         let decl = self.intrinsic(name, &[ty.into(), address.get_type()])?;
-        Ok((decl, self.int(s.element.bytes() as i32).into()))
+        Ok((decl, self.int(element.bytes() as i32).into()))
+    }
+
+    pub(super) fn gather_i32_ptr(
+        &self,
+        data: inkwell::values::PointerValue<'ctx>,
+        indices: VectorValue<'ctx>,
+    ) -> Built<VectorValue<'ctx>> {
+        let element = ScalarType::I32;
+        let address = self.lane_address_from(data, element, Address::Indices(indices))?;
+        self.load_lanes(element, address, true, None)
+    }
+
+    fn load_lanes(
+        &self,
+        element: ScalarType,
+        address: BasicValueEnum<'ctx>,
+        indexed: bool,
+        masked: Option<Masked<VectorValue<'ctx>>>,
+    ) -> Built<VectorValue<'ctx>> {
+        let ty = vector_type(self.ctx, self.machine.vector_bytes, element);
+        if !indexed && masked.is_none() {
+            let value = self
+                .builder
+                .build_load(ty, address.into_pointer_value(), "")?
+                .into_vector_value();
+            value
+                .as_instruction()
+                .unwrap()
+                .set_alignment(element.bytes() as u32)
+                .expect("element alignment");
+            return Ok(value);
+        }
+        let (mask, passthrough) = match masked {
+            Some(Masked { mask, passthrough }) => (mask, passthrough),
+            None => (self.all_lanes(element), ty.const_zero()),
+        };
+        let name = if indexed {
+            "llvm.masked.gather"
+        } else {
+            "llvm.masked.load"
+        };
+        let (decl, align) = self.masked_intrinsic(name, element, address)?;
+        let call = self.builder.build_call(
+            decl,
+            &[address.into(), align, mask.into(), passthrough.into()],
+            "",
+        )?;
+        Ok(call.try_as_basic_value().unwrap_basic().into_vector_value())
     }
 }
 
@@ -848,35 +904,13 @@ impl<'ctx> memory::Primitives for Body<'_, 'ctx> {
         at: Address<Self::Scalar, Self::Vector>,
         masked: Option<Masked<Self::Vector>>,
     ) -> Built<Self::Vector> {
-        let ty = vector_type(self.ctx, self.machine.vector_bytes, s.element);
         let address = self.lane_address(s, at)?;
-        if let (Address::Offset(_), None) = (at, masked) {
-            let value = self
-                .builder
-                .build_load(ty, address.into_pointer_value(), "")?
-                .into_vector_value();
-            value
-                .as_instruction()
-                .unwrap()
-                .set_alignment(s.element.bytes() as u32)
-                .expect("element alignment");
-            return Ok(value);
-        }
-        let (mask, passthrough) = match masked {
-            Some(Masked { mask, passthrough }) => (mask, passthrough),
-            None => (self.all_lanes(s.element), ty.const_zero()),
-        };
-        let name = match at {
-            Address::Offset(_) => "llvm.masked.load",
-            Address::Indices(_) => "llvm.masked.gather",
-        };
-        let (decl, align) = self.masked_intrinsic(name, s, address)?;
-        let call = self.builder.build_call(
-            decl,
-            &[address.into(), align, mask.into(), passthrough.into()],
-            "",
-        )?;
-        Ok(call.try_as_basic_value().unwrap_basic().into_vector_value())
+        self.load_lanes(
+            s.element,
+            address,
+            matches!(at, Address::Indices(_)),
+            masked,
+        )
     }
     fn store(
         &mut self,
@@ -898,7 +932,7 @@ impl<'ctx> memory::Primitives for Body<'_, 'ctx> {
             Address::Offset(_) => "llvm.masked.store",
             Address::Indices(_) => "llvm.masked.scatter",
         };
-        let (decl, align) = self.masked_intrinsic(name, s, address)?;
+        let (decl, align) = self.masked_intrinsic(name, s.element, address)?;
         self.builder.build_call(
             decl,
             &[value.into(), address.into(), align, mask.into()],
