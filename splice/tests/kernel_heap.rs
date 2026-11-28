@@ -180,6 +180,83 @@ fn aliasing(same: bool, index: usize) -> u8 {
     }
 }
 
+// Index ranges exercise the induction emitted by the kernel frontend.
+#[allow(clippy::needless_range_loop)]
+#[kernel]
+fn heap_scan(input: &[i32], output: &mut [i32], seed: i32) -> usize {
+    // SAFETY: the extra element holds the initial value, allocation failure
+    // is handled, and iteration i initializes the element read by i + 1.
+    unsafe {
+        let layout = std::alloc::Layout::array::<i32>(input.len() + 1).unwrap();
+        let allocation = std::alloc::alloc(layout);
+        if allocation.is_null() {
+            return usize::MAX;
+        }
+        let p = allocation.cast::<i32>();
+        p.write(seed);
+        for i in 0..input.len() {
+            let sum = p.add(i).read().wrapping_add(input[i]);
+            p.add(i + 1).write(sum);
+        }
+        for i in 0..input.len() {
+            output[i] = p.add(i + 1).read();
+        }
+        std::alloc::dealloc(allocation, layout);
+        input.len()
+    }
+}
+
+#[test]
+fn heap_loops_preserve_aliasing_and_the_scalar_tail() {
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = heap_scan::ir_with_options(options).unwrap();
+        for code in [
+            heap_scan::build_with_options::<B>(options, heap_scan::BuildArgs {}).unwrap(),
+            B::compile_with_options(&ir, options).unwrap(),
+        ] {
+            let input = [
+                i32::MAX,
+                2,
+                -7,
+                4,
+                5,
+                -6,
+                7,
+                8,
+                9,
+                10,
+                -11,
+                12,
+                13,
+                14,
+                -15,
+                16,
+                17,
+            ];
+            for n in (0..=9).chain([15, 16, 17]) {
+                let mut output = [-99; 18];
+                // SAFETY: output is long enough and all inputs have valid slice layouts.
+                let got = unsafe {
+                    code.call_unchecked(heap_scan::CallArgs {
+                        input: &input[..n],
+                        output: &mut output,
+                        seed: 13,
+                    })
+                };
+                assert_eq!(got, Ok(n));
+                let mut oracle = [-99; 18];
+                assert_eq!(heap_scan(&input[..n], &mut oracle, 13), n);
+                assert_eq!(output, oracle, "length {n}");
+            }
+        }
+    }
+
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
+
 #[allow(unused_assignments)]
 #[kernel]
 fn assignment_order(value: u8) -> u32 {

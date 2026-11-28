@@ -11,7 +11,9 @@ use splice_target::Arch;
 use std::collections::{HashMap, HashSet};
 mod fusion;
 mod memory;
+mod narrow;
 mod recurrence;
+pub(super) mod unroll;
 mod unswitch;
 
 enum Rewrite {
@@ -66,6 +68,9 @@ fn simplify_loops(
         return Rewrite::None;
     }
     let mut facts = Facts::new(f, cfg, dom);
+    if narrow::run(f, cfg, dom, &loops, &facts) {
+        return Rewrite::Reduced;
+    }
     hoist(f, dom, &loops, &mut facts, arch);
     let mut counted = DenseMap::filled(f.block_capacity(), None);
     for &header in &loops.headers {

@@ -1,0 +1,82 @@
+# Each store provides the next iteration's input. The unrolled loop must
+# keep the order of the four load/store pairs and retain the scalar tail.
+fn main(src:ptr len:i32 seed:i32) -> i32
+  slice src len read4
+  n = cast usize len
+  zero_word = literal usize 0
+  four = literal usize 4
+  bytes = mul n four
+  size = add bytes four
+  heap = heap_call alloc zero_word size four zero_word
+  store heap seed
+  start = const 0
+  one = const 1
+  jump head(start)
+block head(i:i32)
+  more = lt i len
+  br more body() | done()
+block body()
+  a = offset heap i 4
+  value = load i32 a
+  sum = add value seed
+  next = add i one
+  b = offset heap next 4
+  store b sum
+  jump head(next)
+block done()
+  tail = offset heap len 4
+  result = load i32 tail
+  freed = heap_call dealloc heap size four zero_word
+  ret result
+
+@opt check: const -4
+@opt nextln: and
+@opt check: load i32
+@opt check: store
+@opt check: heap_call dealloc
+@opt check: load i32
+@opt check: store
+@opt check: load i32
+@opt check: store
+@opt check: load i32
+@opt check: store
+@opt check: load i32
+@opt check: store
+@opt check: jump
+
+---
+
+# Aligning the endpoint to four is insufficient for a loop starting at 1.
+fn main(src:ptr len:i32 seed:i32) -> i32
+  slice src len read4
+  n = cast usize len
+  zero_word = literal usize 0
+  four = literal usize 4
+  eight = literal usize 8
+  bytes = mul n four
+  size = add bytes eight
+  heap = heap_call alloc zero_word size four zero_word
+  start = const 1
+  initial = offset heap start 4
+  store initial seed
+  jump head(start)
+block head(i:i32)
+  more = lt i len
+  br more body() | done()
+block body()
+  a = offset heap i 4
+  value = load i32 a
+  sum = add value seed
+  next = add i start
+  b = offset heap next 4
+  store b sum
+  jump head(next)
+block done()
+  freed = heap_call dealloc heap size four zero_word
+  ret seed
+
+@opt not: const -4
+@opt check: load i32
+@opt check: store
+@opt not: load i32
+@opt check: heap_call dealloc

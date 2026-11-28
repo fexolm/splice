@@ -127,9 +127,9 @@ struct Pass {
 }
 
 /// Division, memory operations and checks remain ordered on every
-/// executable path. The passes after `loops` only remove checks, loads,
-/// stores and dead values, or forward values that the facts already
-/// equate, so the facts stay valid for the passes after them.
+/// executable path. Between `loops` and the final CFG changes, the cleanup
+/// passes reuse facts while removing checks, loads, stores and dead values
+/// or forwarding values that the facts already equate.
 const PIPELINE: &[Pass] = &[
     Pass {
         name: "sccp and local_cfg",
@@ -182,7 +182,7 @@ const PIPELINE: &[Pass] = &[
             Ok(Preserved::All)
         },
     },
-    // Last: earlier passes leave chains of straight-line blocks (inlined
+    // Earlier passes leave chains of straight-line blocks (inlined
     // calls, removed checks). One block lets instruction selection share
     // values across them, such as the extension of an index.
     Pass {
@@ -194,6 +194,10 @@ const PIPELINE: &[Pass] = &[
                 Preserved::All
             })
         },
+    },
+    Pass {
+        name: "unroll scalar heap loops",
+        run: loops::unroll::run,
     },
 ];
 
