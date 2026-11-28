@@ -125,15 +125,14 @@ fn packed_arguments_cross_the_inline_boundary_without_losing_words() {
                 mix(b, arg)?;
             }
             for i in [0, 1] {
-                let len = b.buffer_len(Buffer(i))?;
-                let len = b.cast(len, ScalarType::U64)?;
+                let len = b.cast(signature.slice(i).len, ScalarType::U64)?;
                 mix(b, len)?;
             }
-            let value = b.load(Buffer(0), one)?;
+            let value = b.load(signature.slice(0), one)?;
             let value = b.cast(value, ScalarType::U64)?;
             mix(b, value)?;
             let low = b.cast(acc, ScalarType::I32)?;
-            b.store(Buffer(1), two, low)?;
+            b.store(signature.slice(1), two, low)?;
             b.ret(acc)
         };
         let ir = frontend::materialize(signature, Box::new(stage), options).unwrap();
