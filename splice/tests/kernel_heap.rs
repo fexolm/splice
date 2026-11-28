@@ -270,12 +270,15 @@ fn heap_simd_gather_matches_wrapping_sum_with_repeated_indices() {
 
     fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
         let ir = probe_simd::ir_with_options(options).unwrap();
+        let width = options.target.vector_bytes() / size_of::<i32>();
+        let batch = 4 * width;
+        let long = 11 * width + 1;
         for code in [
             probe_simd::build_with_options::<B>(options, probe_simd::BuildArgs {}).unwrap(),
             B::compile_with_options(&ir, options).unwrap(),
         ] {
             #[repr(align(64))]
-            struct Aligned([i32; 36]);
+            struct Aligned([i32; 11 * splice::target::MAX_VECTOR_BYTES / size_of::<i32>() + 2]);
             let input = Aligned(std::array::from_fn(|i| {
                 if i.is_multiple_of(2) {
                     i32::MAX - i as i32
@@ -295,14 +298,22 @@ fn heap_simd_gather_matches_wrapping_sum_with_repeated_indices() {
                 (31, 32),
                 (32, 31),
                 (33, 35),
+                (batch - 1, batch),
+                (batch, batch - 1),
+                (batch, batch),
+                (batch + 1, batch + 1),
+                (batch + 1, 1),
+                (1, batch + 1),
+                (batch + width - 1, batch + width - 1),
+                (batch + width, batch + width),
+                (batch + width + 1, batch + width + 1),
+                (long, long),
             ] {
                 let src = &input.0[1..1 + source_len];
-                let order = Aligned(std::array::from_fn(|i| {
-                    if i % 3 == 0 {
-                        0
-                    } else {
-                        source_len.saturating_sub(1) as i32
-                    }
+                let order = Aligned(std::array::from_fn(|i| match i % 5 {
+                    0 => 0,
+                    1 => source_len.saturating_sub(1) as i32,
+                    _ => ((i * 11 + i / 3) % source_len.max(1)) as i32,
                 }));
                 let order = &order.0[1..1 + order_len];
                 let seed = i32::MAX;
@@ -327,6 +338,18 @@ fn heap_simd_gather_matches_wrapping_sum_with_repeated_indices() {
                     "source length {source_len}, order length {order_len}"
                 );
             }
+
+            let src = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+            let order: Vec<_> = (0..9 * width + 1).map(|i| (i / width) as i32).collect();
+            // SAFETY: indices range from 0 to 9, and both lengths fit i32.
+            let got = unsafe {
+                code.call_unchecked(probe_simd::CallArgs {
+                    src: &src,
+                    order: &order,
+                    seed: 0,
+                })
+            };
+            assert_eq!(got, Ok(511 * width as i32 + 512));
         }
     }
 

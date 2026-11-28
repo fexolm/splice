@@ -16,9 +16,21 @@ pub fn probe_simd(src: &[i32], order: &[i32], seed: i32) -> i32 {
         }
         let p = allocation.cast::<i32>();
         let width = Lane::<i32>::element_width() as i32;
+        let batch = 4 * width;
         let bias = Lane::splat(seed);
         let len = src.len() as i32;
         let mut i = 0;
+        while len - i >= batch {
+            let a = i as usize;
+            let b = (i + width) as usize;
+            let c = (i + 2 * width) as usize;
+            let d = (i + 3 * width) as usize;
+            (Lane::load(src, a) + bias).store_ptr(p.add(a));
+            (Lane::load(src, b) + bias).store_ptr(p.add(b));
+            (Lane::load(src, c) + bias).store_ptr(p.add(c));
+            (Lane::load(src, d) + bias).store_ptr(p.add(d));
+            i += batch;
+        }
         while len - i >= width {
             let values = Lane::load(src, i as usize) + bias;
             values.store_ptr(p.add(i as usize));
@@ -31,13 +43,23 @@ pub fn probe_simd(src: &[i32], order: &[i32], seed: i32) -> i32 {
 
         let end = order.len() as i32;
         let mut j = 0;
-        let mut sums = Lane::<i32>::splat(0);
+        let mut sum0 = Lane::<i32>::splat(0);
+        let mut sum1 = sum0;
+        let mut sum2 = sum0;
+        let mut sum3 = sum0;
+        while end - j >= batch {
+            sum0 += Lane::<i32>::gather_ptr(p, Lane::load(order, j as usize));
+            sum1 += Lane::<i32>::gather_ptr(p, Lane::load(order, (j + width) as usize));
+            sum2 += Lane::<i32>::gather_ptr(p, Lane::load(order, (j + 2 * width) as usize));
+            sum3 += Lane::<i32>::gather_ptr(p, Lane::load(order, (j + 3 * width) as usize));
+            j += batch;
+        }
         while end - j >= width {
             let indices = Lane::load(order, j as usize);
-            sums += Lane::<i32>::gather_ptr(p, indices);
+            sum0 += Lane::<i32>::gather_ptr(p, indices);
             j += width;
         }
-        let mut result = sums.reduce_sum();
+        let mut result = ((sum0 + sum1) + (sum2 + sum3)).reduce_sum();
         while j < end {
             result = result.wrapping_add(p.add(order[j as usize] as usize).read());
             j += 1;
