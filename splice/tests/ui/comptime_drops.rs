@@ -26,23 +26,7 @@ fn comptime_local(x: i32) -> i32 {
     })
 }
 
-struct Guard {
-    value: i32,
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {}
-}
-
-// The IR cannot run the destructor of `guard`.
-#[kernel]
-fn guarded_index(x: i32) -> usize {
-    let guard = Guard { value: x };
-    guard.value as usize
-}
-
 fn main() {
     let _ = comptime_string::ir();
     let _ = comptime_local::ir();
-    let _ = guarded_index::ir();
 }

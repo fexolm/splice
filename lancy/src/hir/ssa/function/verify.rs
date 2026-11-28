@@ -12,6 +12,7 @@ pub(crate) struct VerifiedBody<'a> {
     pub cfg: ControlFlowGraph,
     pub dom: DomTree,
     pub has_call_scratch: bool,
+    pub has_heap_calls: bool,
     /// The module ID of each call site's callee; `INVALID` for a call
     /// record that no instruction uses.
     callees: DenseMap<Call, FunctionId>,
@@ -36,6 +37,7 @@ impl VerifiedBody<'_> {
             cfg: self.cfg.clone(),
             dom: self.dom.clone(),
             has_call_scratch: self.has_call_scratch,
+            has_heap_calls: self.has_heap_calls,
             callees: self.callees.clone(),
         }
     }
@@ -85,6 +87,7 @@ impl Function {
         let cfg = ControlFlowGraph::compute(self)?;
         let dom = DomTree::compute(&cfg);
         let mut has_call_scratch = false;
+        let mut has_heap_calls = false;
         let mut defs = DenseMap::filled(self.value_count(), None);
         for block in self.blocks() {
             for &param in self.params(block) {
@@ -118,6 +121,7 @@ impl Function {
                 };
                 let op = *self.op(inst);
                 has_call_scratch |= matches!(op, Op::CallScratch { .. });
+                has_heap_calls |= matches!(op, Op::HeapCall(..));
                 let expected = op.result_type(self, inst, operand)?;
                 match (expected, self.result(inst)) {
                     (None, None) => {}
@@ -177,6 +181,7 @@ impl Function {
             cfg,
             dom,
             has_call_scratch,
+            has_heap_calls,
             callees: DenseMap::new(),
         })
     }

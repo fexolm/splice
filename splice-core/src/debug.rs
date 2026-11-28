@@ -170,6 +170,7 @@ impl Slot {
             Value::Register(reg) => (
                 match reg_type(reg) {
                     ValueType::Scalar(ty) => Store::Scalar(reg, ty),
+                    ValueType::RawPtr => Store::Scalar(reg, ScalarType::Index),
                     ValueType::Vector(_) => Store::Vector(reg),
                     ValueType::Mask(element) => Store::Mask(reg, element),
                     ValueType::Ptr(_) => unreachable!("a pointer is saved with its slice"),
@@ -204,6 +205,7 @@ impl Point {
                 let ty = match variable.value {
                     Value::Register(reg) => match reg_type(reg) {
                         ValueType::Scalar(ty) => Type::Scalar(ty),
+                        ValueType::RawPtr => Type::Scalar(ScalarType::Index),
                         ValueType::Vector(element) => vector(element),
                         ValueType::Mask(element) => vector(element.index()),
                         ValueType::Ptr(_) => unreachable!("a pointer is saved with its slice"),

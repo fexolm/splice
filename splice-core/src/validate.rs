@@ -469,6 +469,26 @@ impl KernelBuilder for Validating<'_> {
         let r = self.inner.constant(value)?;
         Ok(self.value(&[], r, ValueType::Scalar(value.ty())))
     }
+    fn raw_memory(&mut self, op: crate::hir::RawMemory, args: &[Reg]) -> Result<Option<Reg>> {
+        let expected = op.operands();
+        if args.len() != expected.len()
+            || args
+                .iter()
+                .zip(expected)
+                .any(|(&r, &ty)| self.reg_type(r) != Some(ty))
+        {
+            return Err(self.error("invalid raw memory operands"));
+        }
+        let dst = self.inner.raw_memory(op, args)?;
+        match (dst, op.output()) {
+            (Some(r), Some(ty)) => {
+                self.value(args, r, ty);
+            }
+            (None, None) => self.record(args, None),
+            _ => return Err(self.error("invalid raw memory result type")),
+        }
+        Ok(dst)
+    }
     fn cast(&mut self, value: Reg, to: ScalarType) -> Result<Reg> {
         let from = self.scalar(value)?;
         if !from.casts_to(to) {
@@ -763,6 +783,9 @@ impl KernelBuilder for Sink {
     }
     fn constant(&mut self, _: Constant) -> Result<Reg> {
         self.next()
+    }
+    fn raw_memory(&mut self, op: crate::hir::RawMemory, _: &[Reg]) -> Result<Option<Reg>> {
+        op.output().map(|_| self.next()).transpose()
     }
     fn cast(&mut self, _: Reg, _: ScalarType) -> Result<Reg> {
         self.next()

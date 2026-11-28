@@ -28,7 +28,9 @@ pub unsafe trait Executable {
     /// `words` holds one word per parameter of the interface with exactly
     /// its value, and `slices` one descriptor per buffer of the buffer's
     /// kind: a live slice, exclusively borrowed when writable, or an
-    /// exclusively borrowed Rust context, for the whole call.
+    /// exclusively borrowed Rust context, for the whole call. If
+    /// `interface.requires_unsafe()`, the caller also guarantees the raw
+    /// memory operations' preconditions.
     #[doc(hidden)]
     unsafe fn enter(
         &self,
@@ -44,7 +46,22 @@ pub unsafe trait Executable {
         args: &[u64],
         buffers: &mut [BufferArg<'_>],
     ) -> std::result::Result<u64, CallError> {
-        call(self, args, buffers)
+        // SAFETY: `false` rejects entries with unchecked raw operations.
+        unsafe { call::<_, false>(self, args, buffers) }
+    }
+
+    /// Call a kernel with raw memory operations and check its arguments.
+    ///
+    /// # Safety
+    /// During this call, every unchecked operation must satisfy its Rust
+    /// preconditions, including pointer validity and allocation ownership.
+    unsafe fn call_unchecked(
+        &self,
+        args: &[u64],
+        buffers: &mut [BufferArg<'_>],
+    ) -> std::result::Result<u64, CallError> {
+        // SAFETY: the caller covers the raw operations, and call validates the ABI.
+        unsafe { call::<_, true>(self, args, buffers) }
     }
 }
 
@@ -142,6 +159,8 @@ pub unsafe fn enter_native(
 pub struct Interface {
     params: Box<[ScalarType]>,
     result: ScalarType,
+    requires_unsafe: bool,
+    requires_drop_scope: bool,
     buffers: Box<[BufferKind]>,
     sve: Option<Sve>,
     /// The most elements of a slice argument the code handles.
@@ -163,6 +182,8 @@ impl Interface {
         Self {
             params: signature.params.into(),
             result: signature.result,
+            requires_unsafe: false,
+            requires_drop_scope: false,
             buffers: signature.buffers.into(),
             sve: None,
             longest_slice: usize::MAX,
@@ -196,6 +217,20 @@ impl Interface {
         Signature::new(&self.params, self.result, &self.buffers)
     }
 
+    pub fn with_unsafe_entry(mut self, required: bool) -> Self {
+        self.requires_unsafe = required;
+        self
+    }
+
+    pub fn requires_unsafe(&self) -> bool {
+        self.requires_unsafe
+    }
+
+    pub fn with_drop_scope(mut self, required: bool) -> Self {
+        self.requires_drop_scope = required;
+        self
+    }
+
     #[inline]
     fn check_thread(&self) -> Result<(), TargetError> {
         match self.sve {
@@ -223,19 +258,33 @@ const INLINE_SLICES: usize = 8;
 /// [`Executable::call`]: check the arguments against the interface, describe
 /// the slices, enter the code and keep only the result's bits.
 #[inline]
-pub(crate) fn call<E: Executable + ?Sized>(
+unsafe fn call<E: Executable + ?Sized, const UNCHECKED: bool>(
     kernel: &E,
     args: &[u64],
     buffers: &mut [BufferArg<'_>],
 ) -> Result<u64, CallError> {
     let interface = kernel.interface();
+    if !UNCHECKED && interface.requires_unsafe() {
+        return Err(crate::SignatureError::UnsafeKernel.into());
+    }
     interface.check_thread()?;
     crate::validate_scalars(&interface.params, args)?;
     crate::validate_buffers(&interface.buffers, buffers, interface.longest_slice)?;
+    let enter = |slices: &[SliceDescriptor]| {
+        let run = || {
+            // SAFETY: descriptors match the compiled interface and unchecked
+            // entries' raw operations are covered by the caller.
+            unsafe { kernel.enter(args, slices) }
+        };
+        let word = if interface.requires_drop_scope {
+            crate::runtime_context::drops::scope(run)
+        } else {
+            run()
+        }?;
+        Ok(Constant::new(interface.result, word).bits())
+    };
     if buffers.is_empty() {
-        // SAFETY: as below, with no buffers.
-        let word = unsafe { kernel.enter(args, &[]) }?;
-        return Ok(Constant::new(interface.result, word).bits());
+        return enter(&[]);
     }
     let describe = |buffer: &mut BufferArg<'_>| SliceDescriptor {
         data: buffer.data(),
@@ -260,7 +309,11 @@ pub(crate) fn call<E: Executable + ?Sized>(
     // was compiled for: one word per parameter that holds exactly its
     // value, and one descriptor per buffer of its kind, of a live slice
     // (exclusive when writable) or Rust context borrowed for this call.
-    let word = unsafe { kernel.enter(args, slices) }?;
-    // A backend may leave the bits above a narrow result undefined.
-    Ok(Constant::new(interface.result, word).bits())
+    enter(slices)
+}
+
+/// Identify the native Rust entry whose kernel must create a cleanup scope.
+#[doc(hidden)]
+pub fn is_drop_registration(entry: &splice_target::abi::RustFunction) -> bool {
+    std::ptr::eq(entry, &crate::runtime_context::REGISTER_DROP_CALL)
 }

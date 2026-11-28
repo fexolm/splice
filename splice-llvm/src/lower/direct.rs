@@ -36,6 +36,8 @@ pub(crate) struct Staged {
     pub source: Option<&'static KernelSource>,
     /// The source points of a debug build, by function number (`kernel{id}`).
     pub functions: Vec<DebugFunction>,
+    pub requires_unsafe: bool,
+    pub requires_drop_scope: bool,
 }
 
 #[derive(Default)]
@@ -428,10 +430,23 @@ impl KernelBuilder for Direct<'_, '_> {
         result: ScalarType,
     ) -> splice_core::Result<Reg> {
         let native = &self.native;
+        if target.registers_drop() {
+            self.graph.staged.borrow_mut().requires_drop_scope = true;
+        }
         let plan = target.plan(&|r| native.reg_type(r), args.len(), slices);
         self.result(result, |ir, dst| ir.rust_call(dst, plan, args))
     }
 
+    fn raw_memory(
+        &mut self,
+        op: splice_core::hir::RawMemory,
+        args: &[Reg],
+    ) -> splice_core::Result<Option<Reg>> {
+        self.graph.staged.borrow_mut().requires_unsafe = true;
+        let dst = op.output().map(|ty| self.local(ty)).transpose()?;
+        self.emit(|ir| ir.raw_memory(dst, op, args))?;
+        Ok(dst)
+    }
     fn call_kernel(
         &mut self,
         signature: Signature<'_>,

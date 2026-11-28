@@ -164,15 +164,149 @@ pub fn aggregate<T, const N: usize>(
     Ok(fields)
 }
 
-/// An aggregate local of a kernel: the IR cannot run its destructor, so a
-/// type with drop glue does not compile.
-pub fn dropless_aggregate<T>(_: fn() -> T) {
-    const {
-        assert!(
-            !std::mem::needs_drop::<T>(),
-            "a kernel cannot build an aggregate with drop glue; build it in a Rust function and call that"
-        );
+/// The physical packet type of a field reconstructed by a Rust destructor.
+#[doc(hidden)]
+pub trait DropField: Sized {
+    const TYPE: ValueType;
+    fn placeholder() -> Self;
+    fn decode(args: &crate::__private::ContextArguments<'_>, index: usize) -> Self;
+}
+
+impl<T: ImportWord> DropField for T {
+    const TYPE: ValueType = ValueType::Scalar(T::TYPE);
+    fn placeholder() -> Self {
+        T::decode(0)
     }
+    fn decode(args: &crate::__private::ContextArguments<'_>, index: usize) -> Self {
+        T::decode(args.word(index))
+    }
+}
+
+impl<T> DropField for *mut T {
+    const TYPE: ValueType = ValueType::RawPtr;
+    fn placeholder() -> Self {
+        std::ptr::null_mut()
+    }
+    fn decode(args: &crate::__private::ContextArguments<'_>, index: usize) -> Self {
+        args.pointer(index).cast()
+    }
+}
+
+impl<T> DropField for *const T {
+    const TYPE: ValueType = ValueType::RawPtr;
+    fn placeholder() -> Self {
+        std::ptr::null()
+    }
+    fn decode(args: &crate::__private::ContextArguments<'_>, index: usize) -> Self {
+        args.pointer(index).cast_const().cast()
+    }
+}
+
+#[doc(hidden)]
+pub fn drop_field_type<T, F: DropField>(_: fn() -> T, _: fn(&T) -> &F) -> ValueType {
+    F::TYPE
+}
+
+#[doc(hidden)]
+pub fn literal_field<T, F: ImportWord>(_: fn() -> T, _: fn(&T) -> &F, value: F) -> Word {
+    Word::Known(value.constant())
+}
+
+#[doc(hidden)]
+pub fn check_layout(builder: &mut dyn KernelBuilder, size: Reg, align: Reg) -> crate::Result<()> {
+    let one = builder.constant(1usize.into())?;
+    let zero = builder.constant(0usize.into())?;
+    let max = builder.constant((isize::MAX as usize).into())?;
+    let mask = builder.binary(Binary::Sub, align, one)?;
+    let bits = builder.binary(Binary::And, align, mask)?;
+    let has_bits = builder.binary(Binary::Ne, bits, zero)?;
+    let no_align = builder.binary(Binary::Eq, align, zero)?;
+    let bad_align = builder.binary(Binary::Or, has_bits, no_align)?;
+    let limit = builder.binary(Binary::Sub, max, mask)?;
+    let too_big = builder.binary(Binary::Gt, size, limit)?;
+    let invalid = builder.binary(Binary::Or, bad_align, too_big)?;
+    layout_error_if(builder, invalid)
+}
+
+#[doc(hidden)]
+pub fn array_layout<T>(builder: &mut dyn KernelBuilder, count: Reg) -> crate::Result<(Reg, Reg)> {
+    let align = builder.constant(std::mem::align_of::<T>().into())?;
+    let elem = std::mem::size_of::<T>();
+    let size = builder.constant(elem.into())?;
+    if elem == 0 {
+        return Ok((size, align));
+    }
+    let max = builder.constant(((isize::MAX as usize) / elem).into())?;
+    let invalid = builder.binary(Binary::Gt, count, max)?;
+    layout_error_if(builder, invalid)?;
+    Ok((builder.binary(Binary::Mul, count, size)?, align))
+}
+
+fn layout_error_if(builder: &mut dyn KernelBuilder, invalid: Reg) -> crate::Result<()> {
+    static PANIC: crate::__private::StaticRustSymbol =
+        crate::__private::StaticRustSymbol::new("invalid_layout", 0, 0, |_| {
+            // Produce the same panic payload as Layout's Result::unwrap.
+            std::alloc::Layout::from_size_align(0, 0).unwrap();
+            0
+        });
+    let bad = builder.label()?;
+    let ok = builder.label()?;
+    builder.branch(invalid, bad, ok)?;
+    builder.mark(bad)?;
+    builder.rust_call(
+        crate::hir::RustTarget::Static(&PANIC),
+        &[],
+        &[],
+        ScalarType::I32,
+    )?;
+    builder.jump(ok)?;
+    builder.mark(ok)
+}
+
+#[doc(hidden)]
+pub fn drop_reconstructed<T>(_: fn() -> T, value: T) {
+    drop(value);
+}
+
+#[doc(hidden)]
+pub fn has_drop<T>(_: fn() -> T) -> bool {
+    std::mem::needs_drop::<T>()
+}
+
+#[doc(hidden)]
+pub fn register_drop<const N: usize>(
+    builder: &mut dyn KernelBuilder,
+    symbol: &'static crate::__private::StaticRustSymbol,
+    fields: &[Word; N],
+    types: [ValueType; N],
+) -> crate::Result<()> {
+    let mut args = [Reg(0); N];
+    for ((dst, &field), ty) in args.iter_mut().zip(fields).zip(types) {
+        *dst = field.reg(builder)?;
+        if builder.reg_type(*dst) != Some(ty) {
+            return Err(crate::BuildError::staging(
+                "kernel destructor field and Rust field have different types",
+            ));
+        }
+    }
+    builder.rust_call(
+        crate::hir::RustTarget::Static(symbol),
+        &args,
+        &[],
+        ScalarType::I32,
+    )?;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn drop_last(builder: &mut dyn KernelBuilder) -> crate::Result<()> {
+    builder.rust_call(
+        crate::hir::RustTarget::Static(&crate::runtime_context::DROP_LAST),
+        &[],
+        &[],
+        ScalarType::I32,
+    )?;
+    Ok(())
 }
 
 pub fn known_field<T, F: ImportWord>(

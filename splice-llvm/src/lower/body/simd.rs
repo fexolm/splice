@@ -61,7 +61,9 @@ pub(super) fn llvm_type(ctx: &Context, bytes: usize, ty: ValueType) -> BasicType
         ValueType::Scalar(ty) => scalar_type(ctx, ty),
         ValueType::Vector(e) => vector_type(ctx, bytes, e).into(),
         ValueType::Mask(e) => ctx.bool_type().vec_type(e.lanes(bytes) as u32).into(),
-        ValueType::Ptr(_) => ctx.ptr_type(inkwell::AddressSpace::default()).into(),
+        ValueType::Ptr(_) | ValueType::RawPtr => {
+            ctx.ptr_type(inkwell::AddressSpace::default()).into()
+        }
     }
 }
 

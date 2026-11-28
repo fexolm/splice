@@ -14,8 +14,6 @@ pub(in crate::scalar) struct Layout {
 /// tuple struct's constructor whose fields the body reads.
 pub(super) struct Literal<'e> {
     fields: Vec<(Member, &'e Expr)>,
-    /// The literal with every field replaced by `value`.
-    shape: Box<dyn Fn(TokenStream) -> TokenStream + 'e>,
     /// Requires the callee of a constructor call to be a tuple struct.
     tuple: Option<&'e Expr>,
     at: &'e Expr,
@@ -30,15 +28,6 @@ impl<'e> Literal<'e> {
                     .iter()
                     .map(|field| (field.member.clone(), &field.expr))
                     .collect(),
-                shape: Box::new(move |value| {
-                    let mut witness = literal.clone();
-                    for field in &mut witness.fields {
-                        field.colon_token = Some(Default::default());
-                        field.expr = Expr::Verbatim(value.clone());
-                    }
-                    witness.rest = None;
-                    witness.into_token_stream()
-                }),
                 tuple: None,
                 at: init,
             }),
@@ -56,15 +45,30 @@ impl<'e> Literal<'e> {
                         .enumerate()
                         .map(|(index, arg)| (Member::Unnamed(index.into()), arg))
                         .collect(),
-                    shape: Box::new(move |value| {
-                        let (func, values) = (&call.func, call.args.iter().map(|_| &value));
-                        emit!(#func(#(#values),*))
-                    }),
                     tuple: Some(&call.func),
                     at: init,
                 })
             }
             _ => None,
+        }
+    }
+
+    fn with_fields(&self, values: &[TokenStream]) -> TokenStream {
+        match self.at {
+            Expr::Struct(literal) => {
+                let mut witness = literal.clone();
+                for (field, value) in witness.fields.iter_mut().zip(values) {
+                    field.colon_token = Some(Default::default());
+                    field.expr = Expr::Verbatim(value.clone());
+                }
+                witness.rest = None;
+                witness.into_token_stream()
+            }
+            Expr::Call(call) => {
+                let func = &call.func;
+                emit!(#func(#(#values),*))
+            }
+            _ => unreachable!("aggregate constructor"),
         }
     }
 
@@ -74,7 +78,9 @@ impl<'e> Literal<'e> {
 
     // A function item fixes the Rust type without constructing or dropping it.
     fn constructor(&self, root: &Path, pat: &Pat) -> TokenStream {
-        let witness = (self.shape)(emit!(#root::frontend::scalar::ImportWord::decode(0)));
+        let fields =
+            vec![emit!(#root::frontend::scalar::DropField::placeholder()); self.fields.len()];
+        let witness = self.with_fields(&fields);
         let result = match pat {
             Pat::Type(typed) => {
                 let ty = &typed.ty;
@@ -95,15 +101,6 @@ impl<'e> Literal<'e> {
 }
 
 impl Lower<'_> {
-    /// A kernel's aggregate locals have no destructor: the IR cannot run
-    /// Rust drop glue (a `const` assertion, so `cargo build` reports it).
-    pub(in crate::scalar) fn dropless_aggregates(&self) -> TokenStream {
-        let root = self.root;
-        let layouts = self.aggregates.borrow();
-        let owners = layouts.iter().map(|layout| &layout.constructor);
-        emit!(#(#root::frontend::scalar::dropless_aggregate(#owners);)*)
-    }
-
     pub(super) fn aggregate_local(&mut self, pat: &Pat, literal: &Literal) -> Result<TokenStream> {
         let root = self.root;
         let mut fields = Vec::with_capacity(literal.fields.len());
@@ -111,27 +108,61 @@ impl Lower<'_> {
         for (member, expr) in &literal.fields {
             let value = self.expr(expr)?;
             let kind = match value.stage {
-                Stage::Word(kind) | Stage::Reg(kind) | Stage::Literal(kind) => kind,
-                Stage::Host => Scalar::Inferred,
+                Stage::Word(kind) | Stage::Reg(kind) => kind,
+                Stage::Host | Stage::Literal(_) => Scalar::Inferred,
                 _ => return err(expr, "expected a scalar field initializer"),
             };
             fields.push((member.clone(), kind));
             // A formal register can carry a known scalar from an enclosing call.
-            words.push(if matches!(value.stage, Stage::Reg(_)) {
-                emit!({
+            words.push(match value.stage {
+                Stage::Reg(_) => emit!({
                     let reg = #value;
                     #root::frontend::scalar::Word::input(reg, __splice_inputs)
-                })
-            } else {
-                self.word(value, expr)?
+                }),
+                Stage::Host | Stage::Literal(_) => {
+                    let value = self.host(value, expr)?;
+                    emit!(#root::frontend::scalar::literal_field(__splice_constructor, |owner| &owner.#member, #value))
+                }
+                _ => self.word(value, expr)?,
             });
         }
+        let raw_words = fields
+            .iter()
+            .map(|(_, ty)| matches!(ty, Scalar::RawPtr(_)))
+            .collect::<Vec<_>>();
+        let members: Vec<_> = fields.iter().map(|(member, _)| member.clone()).collect();
         let (id, constructor) = self.bind_aggregate(pat, literal, fields)?;
+        let support = emit!(#root::frontend::scalar);
+        let decoded: Vec<_> = (0..words.len())
+            .map(|i| emit!(#support::DropField::decode(&args, #i)))
+            .collect();
+        let reconstruct = literal.with_fields(&decoded);
+        let active = quote::format_ident!(
+            "__splice_drop_{}",
+            self.aggregates.borrow().len(),
+            span = proc_macro2::Span::mixed_site()
+        );
+        self.drops.push(active.clone());
         Ok(emit!(
+            let __splice_constructor = #constructor;
             let #id = #root::frontend::scalar::aggregate(
-                [#(#words),*], #constructor, __splice_builder
+                [#(#words),*], __splice_constructor, __splice_builder
             )?;
+            let #active = #support::has_drop(__splice_constructor);
+            if #active {
+                let symbol = const { &#root::__private::StaticRustSymbol::new_drop(&[#(#raw_words),*], |args| {
+                    #support::drop_reconstructed(#constructor, #reconstruct);
+                }) };
+                let fields = [#(#support::drop_field_type(__splice_constructor, |object| &object.#members)),*];
+                #support::register_drop(__splice_builder, symbol, &#id, fields)?;
+            }
         ))
+    }
+
+    pub(super) fn drop_locals(&self, keep: usize) -> TokenStream {
+        let root = self.root;
+        let active = self.drops[keep..].iter().rev();
+        emit!(#(if #active { #root::frontend::scalar::drop_last(__splice_builder)?; })*)
     }
 
     /// The aggregate local of the printer: the constants of its fields, all

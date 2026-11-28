@@ -118,6 +118,27 @@ mod tests {
     };
 
     #[test]
+    fn raw_memory_requires_a_raw_pointer_register() {
+        let dst = Reg(1);
+        assert_eq!(
+            error(
+                1,
+                vec![],
+                vec![I32],
+                vec![
+                    Instr::RawMemory {
+                        dst: Some(dst),
+                        op: super::super::RawMemory::Read(ScalarType::I32),
+                        args: vec![R0]
+                    },
+                    Instr::Return(dst),
+                ]
+            ),
+            "invalid raw memory operands at instruction 0"
+        );
+    }
+
+    #[test]
     fn a_well_formed_function_verifies_and_records_traps() {
         let f = typed(
             vec![ScalarType::Index],

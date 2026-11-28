@@ -744,12 +744,20 @@ impl Emitter<'_> {
                 self.a
                     .addr(g(d), R::X19, self.frame.scratch_base + offset as usize)
             }
-            Inst::RustCall(function, ..) => {
+            Inst::RustCall(..) | Inst::HeapCall(..) => {
+                let (address, status) = match op {
+                    Inst::RustCall(function, ..) => (function.entry as usize as u64, true),
+                    Inst::HeapCall(function, ..) => (function.entry() as usize as u64, false),
+                    _ => unreachable!(),
+                };
                 // The frame has already saved LR and keeps the workspace in
                 // callee-saved registers across this AAPCS64 call.
-                self.a.imm(R::X16, function.entry as usize as u64)?;
+                self.a.imm(R::X16, address)?;
                 self.a.put(C::Blr_64_branch_reg, &[r(R::X16)])?;
                 self.byte_predicate = false;
+                if !status {
+                    return Ok(());
+                }
                 self.a.put(
                     C::Ubfm_64m_bitfield,
                     &[r(R::X16), r(R::X0), O::imm(32), O::imm(63)],
@@ -759,7 +767,15 @@ impl Emitter<'_> {
                     .put(C::Subs_32_addsub_imm, &[r(R::WZR), r(R::W16), O::imm(0)])?;
                 self.report_if(Cond::Ne)
             }
-            Inst::Offset(scale, d, base, index) => self.a.put(
+            Inst::Offset(scale, d, base, index, true) => self.a.put(
+                C::Add_64_addsub_shift,
+                &[
+                    r(g(d)),
+                    r(g(base)),
+                    O::shifted(g(index), ShiftKind::Lsl, scale as u8),
+                ],
+            ),
+            Inst::Offset(scale, d, base, index, false) => self.a.put(
                 C::Add_64_addsub_sxtw,
                 &[
                     r(g(d)),

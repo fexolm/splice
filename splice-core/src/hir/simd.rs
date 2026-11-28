@@ -10,6 +10,8 @@ pub enum ValueType {
     /// The address of the first element of a slice of this kind: the
     /// pointer half of a [`Slice`].
     Ptr(super::BufferKind),
+    /// An address governed by the rules of unsafe Rust raw memory operations.
+    RawPtr,
 }
 
 impl ValueType {
@@ -17,7 +19,7 @@ impl ValueType {
     /// lane element.
     pub const fn is_supported(self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Ptr(_) => true,
+            Self::Scalar(_) | Self::Ptr(_) | Self::RawPtr => true,
             Self::Vector(e) | Self::Mask(e) => e.is_lane(),
         }
     }

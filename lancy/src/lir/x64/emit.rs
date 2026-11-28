@@ -1051,14 +1051,19 @@ impl Emitter<'_> {
                 q(dst),
                 ptr(r11 + (disp(frame.scratch_base) + offset as i32)),
             ),
-            Inst::RustCall(function, ..) => {
+            Inst::RustCall(..) | Inst::HeapCall(..) => {
+                let (address, status) = match inst {
+                    Inst::RustCall(function, ..) => (function.entry as usize as u64, true),
+                    Inst::HeapCall(function, ..) => (function.entry() as usize as u64, false),
+                    _ => unreachable!(),
+                };
                 // Every generated frame enters with RSP 8 mod 16. Leave the
                 // Win64 shadow space intact and save the volatile workspace
                 // outside it. SysV requires no shadow space.
                 let shadow = abi.shadow;
                 a.sub(rsp, shadow + 8)?;
                 a.mov(qword_ptr(rsp + shadow), r11)?;
-                a.mov(r10, function.entry as usize as u64)?;
+                a.mov(r10, address)?;
                 // Calls clobber every vector register's upper lanes.
                 if cpu.isa.avx {
                     a.vzeroupper()?;
@@ -1066,6 +1071,9 @@ impl Emitter<'_> {
                 a.call(r10)?;
                 a.mov(r11, qword_ptr(rsp + shadow))?;
                 a.add(rsp, shadow + 8)?;
+                if !status {
+                    return Ok(());
+                }
                 // The status's upper word is the entry's trap code.
                 let report = self.exits.report(a);
                 a.mov(r10, rax)?;

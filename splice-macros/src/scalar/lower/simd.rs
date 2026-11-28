@@ -308,6 +308,7 @@ impl Scalar {
 
     pub(in crate::scalar) fn value_type(self, root: &Path, types: &[&Ident]) -> TokenStream {
         match self {
+            Self::RawPtr(_) => emit!(#root::hir::ValueType::RawPtr),
             Self::Vector(e) => {
                 let e = e.tokens(root, types);
                 emit!(#root::hir::ValueType::Vector(#e))

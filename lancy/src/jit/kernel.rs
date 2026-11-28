@@ -115,6 +115,8 @@ pub struct Kernel {
     arg_words: usize,
     result_words: usize,
     pointer_signature: bool,
+    heap_calls: bool,
+    call_scratch: bool,
     debug: Vec<crate::debug::FunctionInfo>,
     /// The fallback sites whose addresses the code embeds.
     _sites: crate::lir::Sites,
@@ -144,7 +146,17 @@ impl Kernel {
         let source = function.verified_module()?;
         // Scratch can materialize a pointer even for a numeric signature.
         // Its raw caller must ensure initialization and bound every access.
-        let has_scratch = source.functions.values().any(|body| body.has_call_scratch);
+        let (heap_calls, call_scratch) =
+            source
+                .functions
+                .values()
+                .fold((false, false), |(heap, scratch), body| {
+                    (
+                        heap || body.has_heap_calls,
+                        scratch || body.has_call_scratch,
+                    )
+                });
+        let internal_pointers = heap_calls || call_scratch;
         let code = if options.debug {
             crate::lir::emit(&target, source, true, &mut crate::lir::trace)?
         } else {
@@ -163,7 +175,7 @@ impl Kernel {
             entry,
             target,
             arity: function.arity(),
-            i32_signature: !has_scratch
+            i32_signature: !internal_pointers
                 && function.return_type() == Type::I32
                 && function.param_types().iter().all(|&ty| ty == Type::I32),
             words: code.words,
@@ -173,9 +185,11 @@ impl Kernel {
                 .map(|ty| ty.bytes(width).div_ceil(8))
                 .sum(),
             result_words: function.return_type().bytes(width).div_ceil(8),
-            pointer_signature: has_scratch
+            pointer_signature: internal_pointers
                 || function.param_types().contains(&Type::Ptr)
                 || function.return_type() == Type::Ptr,
+            heap_calls,
+            call_scratch,
             debug: code.debug,
             _sites: code.sites,
         })
@@ -185,6 +199,16 @@ impl Kernel {
     /// vector arguments and results.
     pub fn target(&self) -> &Target {
         &self.target
+    }
+
+    /// Whether any compiled body uses the raw allocator ABI.
+    pub fn uses_heap_calls(&self) -> bool {
+        self.heap_calls
+    }
+
+    /// Whether any compiled body obtains an address into its frame scratch.
+    pub fn uses_call_scratch(&self) -> bool {
+        self.call_scratch
     }
 
     /// Bytes of installed code, constant pools included.
@@ -213,7 +237,8 @@ impl Kernel {
     ///
     /// # Errors
     ///
-    /// [`SignatureError::NotI32`] for any other signature,
+    /// [`SignatureError::NotI32`] for any other signature or a body that
+    /// can obtain pointers from frame scratch or the global allocator,
     /// [`SignatureError::Arity`] for the wrong argument count, and
     /// [`CallError::Trap`] if the kernel traps.
     pub fn call(&self, args: &[i32]) -> Result<i32, CallError> {
@@ -238,7 +263,7 @@ impl Kernel {
     /// # Errors
     ///
     /// [`SignatureError::PointerSignature`] if the signature passes pointers
-    /// or the code uses call scratch, [`SignatureError::ArgumentWords`] and
+    /// or the code uses call scratch or the global allocator, [`SignatureError::ArgumentWords`] and
     /// [`SignatureError::ResultWords`] for buffers of the wrong size, and
     /// [`CallError::Trap`] if the kernel traps.
     pub fn call_packed(&self, args: &[u64], result: &mut [u64]) -> Result<(), CallError> {
@@ -267,6 +292,8 @@ impl Kernel {
     /// Writable slices must be exclusive and shared slices remain immutable.
     /// A Rust context dispatcher must receive a live, exclusive context token
     /// of the exact type expected by that dispatcher.
+    /// Heap calls must obey the layout, initialization and ownership
+    /// requirements of the corresponding Rust allocation operations.
     pub unsafe fn call_packed_unchecked(
         &self,
         args: &[u64],

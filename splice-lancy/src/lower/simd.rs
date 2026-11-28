@@ -21,7 +21,7 @@ pub(super) fn native_type(ty: ValueType) -> Type {
         ValueType::Scalar(ty) => super::scalar_type(ty),
         ValueType::Vector(e) => Type::Vector(lane(e)),
         ValueType::Mask(e) => Type::Vector(lane(e.index())),
-        ValueType::Ptr(_) => Type::Ptr,
+        ValueType::Ptr(_) | ValueType::RawPtr => Type::Ptr,
     }
 }
 

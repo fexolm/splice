@@ -174,6 +174,7 @@ pub(crate) fn publish(
         body: &analysis,
         fish: TokenStream::new(),
         loops: Vec::new(),
+        drops: Vec::new(),
         region_depth: 0,
         source_fault: None,
         evaluation: None,

@@ -81,6 +81,46 @@ impl<S, K: Executable> TypedKernel<S, K> {
     pub fn call<A: CallArgs<Signature = S>>(&self, args: A) -> Result<A::Output, CallError> {
         args.invoke(&self.output)
     }
+
+    /// Call while retaining the declaration's typed argument checks.
+    ///
+    /// # Safety
+    /// The caller upholds the kernel's unchecked raw memory preconditions.
+    #[allow(unsafe_code)]
+    pub unsafe fn call_unchecked<A: CallArgs<Signature = S>>(
+        &self,
+        args: A,
+    ) -> Result<A::Output, CallError> {
+        struct Unchecked<'a, K>(&'a K);
+
+        // SAFETY: only call_unchecked constructs this adapter. Its caller
+        // guarantees the raw operations, and the underlying code and ABI agree.
+        unsafe impl<K: Executable> Executable for Unchecked<'_, K> {
+            fn interface(&self) -> &crate::call::Interface {
+                self.0.interface()
+            }
+
+            unsafe fn enter(
+                &self,
+                words: &[u64],
+                slices: &[crate::call::SliceDescriptor],
+            ) -> Result<u64, CallError> {
+                // SAFETY: the underlying executable has the same interface.
+                unsafe { self.0.enter(words, slices) }
+            }
+
+            fn call(
+                &self,
+                args: &[u64],
+                buffers: &mut [crate::BufferArg<'_>],
+            ) -> Result<u64, CallError> {
+                // SAFETY: the adapter's construction guarantees the raw operations.
+                unsafe { self.0.call_unchecked(args, buffers) }
+            }
+        }
+
+        args.invoke(&Unchecked(&self.output))
+    }
 }
 impl<S, K> Deref for TypedKernel<S, K> {
     type Target = K;

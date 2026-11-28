@@ -3,6 +3,7 @@
 //! queries the CPU or the environment itself.
 pub mod abi;
 mod arm64;
+pub mod heap;
 mod profile;
 mod x86;
 

@@ -234,6 +234,48 @@ pub(super) fn emit(
                 let value = constant(&mut b, c);
                 b.def_var(var(dst), value);
             }
+            Instr::RawMemory { dst, op, ref args } => {
+                use splice_core::hir::RawMemory::*;
+                let args: Vec<_> = args.iter().map(|&reg| b.use_var(var(reg))).collect();
+                let result = match op {
+                    Alloc | Realloc | Dealloc => {
+                        use cranelift_codegen::ir::{AbiParam, Signature};
+                        let target = op.heap_call().unwrap().entry() as usize;
+                        let zero = b.ins().iconst(I64, 0);
+                        let operands = match args[..] {
+                            [size, align] => [zero, size, align, zero],
+                            [ptr, size, align] => [ptr, size, align, zero],
+                            [ptr, size, align, new] => [ptr, size, align, new],
+                            _ => unreachable!("validated raw memory operands"),
+                        };
+                        let mut abi = Signature::new(b.func.signature.call_conv);
+                        abi.params.extend([I64; 4].map(AbiParam::new));
+                        abi.returns.push(AbiParam::new(I64));
+                        let signature = b.import_signature(abi);
+                        let address = b.ins().iconst(I64, target as i64);
+                        let call = b.ins().call_indirect(signature, address, &operands);
+                        Some(b.inst_results(call)[0])
+                    }
+                    Add(ty) => {
+                        let offset = b.ins().imul_imm(args[1], ty.bytes() as i64);
+                        Some(b.ins().iadd(args[0], offset))
+                    }
+                    Address => Some(args[0]),
+                    Read(ty) => {
+                        Some(
+                            b.ins()
+                                .load(scalar_type(ty), MemFlags::trusted(), args[0], 0),
+                        )
+                    }
+                    Write(_) => {
+                        b.ins().store(MemFlags::trusted(), args[1], args[0], 0);
+                        None
+                    }
+                };
+                if let Some(dst) = dst {
+                    b.def_var(var(dst), result.expect("a validated raw memory result"));
+                }
+            }
             Instr::Cast { dst, src } => {
                 let value = b.use_var(var(src));
                 let value = convert(&mut b, value, scalar(f, src), scalar(f, dst));
@@ -339,6 +381,7 @@ pub(super) fn emit(
                             word(&mut b, value, scalar(f, args[n]))
                         }
                         PacketValue::Data(ptr) => b.use_var(var(ptr)),
+                        PacketValue::RawPointer(n) => b.use_var(var(args[n])),
                         PacketValue::Length(len) => b.use_var(var(len)),
                         PacketValue::Tag(tag) => b.ins().iconst(I32, i64::from(tag)),
                         PacketValue::Symbol(address) => b.ins().iconst(I64, address as i64),

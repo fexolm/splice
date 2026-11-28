@@ -7,6 +7,8 @@ mod intrinsic;
 pub use intrinsic::{Intrinsic, MathOp};
 mod builder;
 pub mod memory;
+mod raw_memory;
+pub use raw_memory::{HeapCall, RawMemory};
 mod replay;
 mod rust_call;
 mod simd;
@@ -143,6 +145,11 @@ impl Binary {
 #[derive(Clone, Debug)]
 pub enum Instr {
     Debug(crate::debug::Point),
+    RawMemory {
+        dst: Option<Reg>,
+        op: RawMemory,
+        args: Vec<Reg>,
+    },
     /// Apply a typed intrinsic to its runtime operands.
     CallIntrinsic {
         dst: Option<Reg>,
@@ -247,7 +254,7 @@ impl Instr {
 
     fn written_scalar(&self) -> Option<Reg> {
         match self {
-            Self::CallIntrinsic { dst, .. } => *dst,
+            Self::CallIntrinsic { dst, .. } | Self::RawMemory { dst, .. } => *dst,
             Self::Const(dst, _)
             | Self::Cast { dst, .. }
             | Self::Copy(dst, _)

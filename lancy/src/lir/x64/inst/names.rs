@@ -111,6 +111,7 @@ impl Named for Inst {
             Self::TrapIf(_, trap) => format!("trap_if {}", trap_name(trap)),
             Self::Trap(trap) => format!("trap {}", trap_name(trap)),
             Self::RustCall(function, ..) => format!("rust_call {}", function.name),
+            Self::HeapCall(function, ..) => format!("heap_call {}", function.name()),
             Self::CallScratch(offset, bytes, _) => format!("call_scratch {offset} {bytes}"),
             Self::DivideHigh { int: t, .. } => format!("divide.high.{}", int(t)),
             Self::Divide {

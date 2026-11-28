@@ -64,7 +64,11 @@ pub(super) fn compile(
             frame.spill_base += words;
             frame.slots += words;
         }
-        if machine.abi.is_foreign() && body.insts().iter().any(|i| matches!(i, Inst::RustCall(..)))
+        if machine.abi.is_foreign()
+            && body
+                .insts()
+                .iter()
+                .any(|i| matches!(i, Inst::RustCall(..) | Inst::HeapCall(..)))
         {
             return Err(foreign_calls(machine));
         }

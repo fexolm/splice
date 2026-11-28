@@ -77,7 +77,7 @@ impl Registers {
                 ValueType::Scalar(ty) => (super::scalar_type(ty), 1),
                 ValueType::Vector(e) => (chunk_type(e), m.chunks()),
                 ValueType::Mask(e) => (chunk_type(e.index()), m.chunks()),
-                ValueType::Ptr(_) => (I64, 1),
+                ValueType::Ptr(_) | ValueType::RawPtr => (I64, 1),
             };
             vars.extend((0..count).map(|_| b.declare_var(ty)));
         }

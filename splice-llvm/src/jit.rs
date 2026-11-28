@@ -50,7 +50,7 @@ impl Jit {
             &Module<'ctx>,
             crate::target::Machine,
         ) -> splice_core::Result<crate::lower::Staged>,
-    ) -> splice_core::Result<(splice_jit::Published<Self>, Entry)> {
+    ) -> splice_core::Result<(splice_jit::Published<Self>, Entry, bool, bool)> {
         options.target.check_execution()?;
         options.target.check_native_convention()?;
         let debug = options.debug();
@@ -84,7 +84,12 @@ impl Jit {
         // SAFETY: The lowerer declares the entry with the host C ABI. It
         // receives the checked argument arrays and ORC retains the code.
         let entry = unsafe { std::mem::transmute::<usize, Entry>(address as usize) };
-        Ok((publish.finish(true, jit)?, entry))
+        Ok((
+            publish.finish(true, jit)?,
+            entry,
+            staged.requires_unsafe,
+            staged.requires_drop_scope,
+        ))
     }
 
     /// Inkwell owns the module, optimizer and object generation. Its llvm-sys
