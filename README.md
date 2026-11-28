@@ -6,10 +6,10 @@
 
 ```toml
 [dependencies]
-splice-kernel = "0.1"
+splice-kernel = "0.2"
 ```
 
-В коде используйте `splice::kernel` и `splice::lancy::Lancy`. Каждый бэкенд — модуль фасада: `splice::lancy`, `splice::cranelift` (feature `cranelift`) и `splice::llvm` (feature `llvm`, там же `LlvmManualSimd` и `to_llvm_ir`). Для других бэкендов включите features `cranelift` или `llvm`, например `splice-kernel = { version = "0.1", features = ["cranelift"] }`. Чтобы отключить Lancy, укажите `default-features = false`. LLVM требует установленную версию, указанную ниже. Для самостоятельного использования Lancy добавьте `lancy = "0.1"`.
+В коде используйте `splice::kernel` и `splice::lancy::Lancy`. Каждый бэкенд — модуль фасада: `splice::lancy`, `splice::cranelift` (feature `cranelift`) и `splice::llvm` (feature `llvm`, там же `LlvmManualSimd` и `to_llvm_ir`). Для других бэкендов включите features `cranelift` или `llvm`, например `splice-kernel = { version = "0.2", features = ["cranelift"] }`. Чтобы отключить Lancy, укажите `default-features = false`. LLVM требует установленную версию, указанную ниже. Для самостоятельного использования Lancy добавьте `lancy = "0.2"`.
 
 Для релиза обновите `workspace.package.version` и версии внутренних зависимостей в `Cargo.toml`, обновите `Cargo.lock` и отправьте тег вида `v0.2.0` на коммите релиза. GitHub Actions публикует крейты в порядке зависимостей. Для проверки упаковки локально используйте `cargo xtask package`.
 
