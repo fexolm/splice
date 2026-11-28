@@ -39,6 +39,8 @@ impl From<Trap> for CallError {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum SignatureError {
+    #[error("the kernel uses raw memory and requires call_unchecked")]
+    UnsafeKernel,
     #[error("expected {expected} scalar arguments, got {actual}")]
     Scalars { expected: usize, actual: usize },
     /// The word has bits set above the value of its type (see [`crate::KernelScalar`]).

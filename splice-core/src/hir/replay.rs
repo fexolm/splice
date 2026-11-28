@@ -199,6 +199,24 @@ impl<'f, 'b> Replay<'f, 'b> {
                         .collect::<crate::Result<Vec<_>>>()?;
                     self.b.debug_point(point.location, &variables)?;
                 }
+                Instr::RawMemory { dst, op, args } => {
+                    let args = self.regs(args)?;
+                    match dst {
+                        Some(dst) => self.define(*dst, |b| {
+                            b.raw_memory(*op, &args)?.ok_or_else(|| {
+                                crate::BuildError::verify_at(pc, "invalid raw memory result type")
+                            })
+                        })?,
+                        None => {
+                            if self.b.raw_memory(*op, &args)?.is_some() {
+                                return Err(crate::BuildError::verify_at(
+                                    pc,
+                                    "invalid raw memory result type",
+                                ));
+                            }
+                        }
+                    }
+                }
                 Instr::CallIntrinsic {
                     dst,
                     intrinsic,

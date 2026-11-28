@@ -159,6 +159,8 @@ impl Backend for Cranelift {
         let module = memory.0.as_mut().unwrap();
         let mut kernel = module::KernelModule::lower(module, function, &target, debug)?;
         let id = kernel.entry;
+        let requires_unsafe = kernel.requires_unsafe;
+        let requires_drop_scope = kernel.requires_drop_scope;
         let sources = std::mem::take(&mut kernel.functions);
         let mut symbols = Vec::new();
         kernel.emit(&mut module.make_context(), debug, |id, ctx| {
@@ -190,7 +192,9 @@ impl Backend for Cranelift {
         Ok(CraneliftKernel {
             _memory: publish.finish(debug_info::profile_here(), memory)?,
             entry,
-            interface: Interface::new(function.signature()),
+            interface: Interface::new(function.signature())
+                .with_unsafe_entry(requires_unsafe)
+                .with_drop_scope(requires_drop_scope),
         })
     }
 }

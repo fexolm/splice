@@ -62,6 +62,10 @@ impl Rules<'_> {
         Ok(Inst::Lea(self.dst(), self.offset(base, index, scale)?))
     }
 
+    pub(super) fn wide_pointer_offset(&mut self, base: Value, index: Value, scale: Scale) -> Inst {
+        Inst::Lea(self.dst(), self.wide_offset(base, index, scale))
+    }
+
     pub(super) fn load(&mut self, ty: Type, ptr: Value) -> Result<Inst, CompileError> {
         Ok(Inst::Load(ty, self.dst(), self.address(ptr)?))
     }
@@ -143,11 +147,31 @@ impl Rules<'_> {
     pub(super) fn address(&mut self, v: Value) -> Result<Address, CompileError> {
         match self.ctx.single_use(v) {
             Some(Op::PtrOffset(base, index, scale)) => self.offset(base, index, scale),
+            Some(Op::PtrOffsetWide(base, index, scale)) => Ok(self.wide_offset(base, index, scale)),
             _ => Ok(Address {
                 base: self.input(v),
                 index: None,
                 disp: 0,
             }),
+        }
+    }
+
+    fn wide_offset(&mut self, base: Value, index: Value, scale: Scale) -> Address {
+        let base = self.input(base);
+        if let Some(Op::Literal(crate::hir::Lane::Usize, bits)) = self.ctx.defining_op(index)
+            && let Ok(disp) = i32::try_from((bits as u64) << scale as u8)
+        {
+            Address {
+                base,
+                index: None,
+                disp,
+            }
+        } else {
+            Address {
+                base,
+                index: Some((self.input(index), scale)),
+                disp: 0,
+            }
         }
     }
 

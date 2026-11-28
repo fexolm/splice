@@ -137,6 +137,30 @@ fn rust_calls_verify_operand_types() {
 }
 
 #[test]
+fn raw_heap_operations_are_never_executable_through_safe_numeric_entries() {
+    let f = crate::hir::text::parse(
+        "fn main() -> i32\n  zero = literal usize 0\n  invalid = heap_call alloc zero zero zero zero\n  result = const 7\n  ret result\n",
+        &[],
+    ).unwrap();
+    assert!(matches!(
+        f.interpret(&[]),
+        Err(crate::hir::ssa::InterpretError::Unsupported(_))
+    ));
+    let kernel = crate::Kernel::compile(&f, &crate::test_target::options()).unwrap();
+    assert!(kernel.uses_heap_calls());
+    assert_eq!(
+        kernel.call(&[]),
+        Err(crate::CallError::Signature(crate::SignatureError::NotI32))
+    );
+    assert_eq!(
+        kernel.call_packed(&[], &mut [0]),
+        Err(crate::CallError::Signature(
+            crate::SignatureError::PointerSignature
+        ))
+    );
+}
+
+#[test]
 fn one_operation_serves_scalars_and_vectors_but_not_their_mix() {
     use crate::hir::{Binary, Lane};
     let vector = Type::Vector(Lane::F32);

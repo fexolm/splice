@@ -67,6 +67,8 @@ fn declare(
 
 pub(super) struct KernelModule<'a> {
     pub entry: FuncId,
+    pub requires_unsafe: bool,
+    pub requires_drop_scope: bool,
     bodies: HashMap<FuncId, ir::Function>,
     pub functions: HashMap<FuncId, &'a Function>,
 }
@@ -88,6 +90,8 @@ impl<'a> KernelModule<'a> {
         let mut functions = HashMap::new();
         let track_sources = debug || profile;
         let mut builder_ctx = FunctionBuilderContext::new();
+        let mut requires_unsafe = false;
+        let mut requires_drop_scope = false;
         let machine = lower::Machine::new(target);
         let legacy_sse = target.x86().is_some_and(|isa| !isa.avx);
         while let Some((f, id)) = pending.pop() {
@@ -103,23 +107,30 @@ impl<'a> KernelModule<'a> {
                 .clone();
             let mut imports = HashMap::new();
             for inst in f.instructions() {
-                if let Instr::Call { function, .. } = inst {
-                    let key = Arc::as_ptr(function);
-                    let profile_id = profile.then_some(ids.len());
-                    let callee = match ids.entry(key) {
-                        Entry::Occupied(slot) => *slot.get(),
-                        Entry::Vacant(slot) => {
-                            let callee = declare(module, function, false, profile_id)?;
-                            pending.push((function, callee));
-                            *slot.insert(callee)
-                        }
-                    };
-                    imports.entry(key).or_insert_with(|| {
-                        let reference = module.declare_func_in_func(callee, &mut ctx.func);
-                        // A surviving native call may cross JIT allocations more than 2 GiB apart.
-                        ctx.func.dfg.ext_funcs[reference].colocated = false;
-                        reference
-                    });
+                match inst {
+                    Instr::Call { function, .. } => {
+                        let key = Arc::as_ptr(function);
+                        let profile_id = profile.then_some(ids.len());
+                        let callee = match ids.entry(key) {
+                            Entry::Occupied(slot) => *slot.get(),
+                            Entry::Vacant(slot) => {
+                                let callee = declare(module, function, false, profile_id)?;
+                                pending.push((function, callee));
+                                *slot.insert(callee)
+                            }
+                        };
+                        imports.entry(key).or_insert_with(|| {
+                            let reference = module.declare_func_in_func(callee, &mut ctx.func);
+                            // A surviving native call may cross JIT allocations more than 2 GiB apart.
+                            ctx.func.dfg.ext_funcs[reference].colocated = false;
+                            reference
+                        });
+                    }
+                    Instr::RawMemory { .. } => requires_unsafe = true,
+                    Instr::RustCall { target, .. } => {
+                        requires_drop_scope |= target.registers_drop()
+                    }
+                    _ => {}
                 }
             }
             let debug_bytes = if debug {
@@ -163,6 +174,8 @@ impl<'a> KernelModule<'a> {
         }
         Ok(Self {
             entry,
+            requires_unsafe,
+            requires_drop_scope,
             bodies,
             functions,
         })

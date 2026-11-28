@@ -138,7 +138,7 @@ impl Op {
             Self::Store(..) | Self::Simd(Simd::MaskedStore { .. } | Simd::CompressStore { .. }) => {
                 Effects::memory(true)
             }
-            Self::Call(_) | Self::RustCall(..) => Effects::CALL,
+            Self::Call(_) | Self::RustCall(..) | Self::HeapCall(..) => Effects::CALL,
             Self::DebugStore(..) | Self::DebugPoint(_) => Effects::DEBUG,
             Self::Const(_)
             | Self::Literal(..)
@@ -150,6 +150,7 @@ impl Op {
             | Self::Copy(_)
             | Self::Bin(..)
             | Self::PtrOffset(..)
+            | Self::PtrOffsetWide(..)
             | Self::CallScratch { .. } => Effects::NONE,
         }
     }
@@ -270,7 +271,7 @@ impl Op {
                 let ty = operand(v)?;
                 let bitcast = matches!(self, Self::Bitcast(..));
                 match (ty, to) {
-                    (Type::Ptr, Type::U64) if bitcast => {}
+                    (Type::Ptr, Type::U64 | Type::Usize) if bitcast => {}
                     (Type::Ptr, _) | (_, Type::Ptr) => {
                         return Err(IrError::PointerCast { inst, from: ty, to });
                     }
@@ -313,6 +314,20 @@ impl Op {
                 expect(word, Type::I32)?;
                 Type::I32
             }
+            Self::HeapCall(call, [ptr, size, align, new_size]) => {
+                expect(
+                    ptr,
+                    if matches!(call, super::HeapCall::Alloc) {
+                        Type::Usize
+                    } else {
+                        Type::Ptr
+                    },
+                )?;
+                expect(size, Type::Usize)?;
+                expect(align, Type::Usize)?;
+                expect(new_size, Type::Usize)?;
+                Type::Ptr
+            }
             Self::CallScratch { offset, bytes } => {
                 if !valid_scratch(offset, bytes) {
                     return Err(IrError::InvalidScratch { inst });
@@ -322,6 +337,11 @@ impl Op {
             Self::PtrOffset(base, index, _) => {
                 expect(base, Type::Ptr)?;
                 expect(index, Type::I32)?;
+                Type::Ptr
+            }
+            Self::PtrOffsetWide(base, index, _) => {
+                expect(base, Type::Ptr)?;
+                expect(index, Type::Usize)?;
                 Type::Ptr
             }
             Self::Load(ty, address) => {

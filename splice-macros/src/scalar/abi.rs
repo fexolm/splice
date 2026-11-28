@@ -81,7 +81,9 @@ pub(super) fn generate(
         let mut ty = param.ty.clone();
         elision.visit_type_mut(&mut ty);
         match param.binding {
-            Binding::Aggregate(_) => unreachable!("aggregate local used as a formal parameter"),
+            Binding::Aggregate(_) | Binding::Layout => {
+                unreachable!("local used as a formal parameter")
+            }
             Binding::Host(_) => host.push((name, ty)),
             Binding::Reg(..) | Binding::Word(_) => {
                 registers.push(emit!(#root::KernelScalar::to_word(self.#name)));

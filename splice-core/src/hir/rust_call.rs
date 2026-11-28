@@ -37,6 +37,8 @@ pub enum PacketValue {
     /// Operand `n` of the call, a scalar of any type, at the low end of its
     /// 8-byte word.
     Word(usize),
+    /// An operand of a destructor, written as a native pointer.
+    RawPointer(usize),
     /// The data pointer of a slice, this register: a pointer.
     Data(Reg),
     /// The length of a slice, this `Index` register: an `i32`.
@@ -70,6 +72,14 @@ pub struct RustCallPlan {
 }
 
 impl RustTarget {
+    pub fn registers_drop(self) -> bool {
+        matches!(self, Self::Static(symbol) if symbol.registers_drop())
+    }
+
+    fn raw_operand(self, index: usize) -> bool {
+        matches!(self, Self::Static(symbol) if symbol.raw_operand(index))
+    }
+
     /// The words and slices the target takes.
     fn shape(self, types: Types<'_>) -> crate::Result<(usize, u32)> {
         match self {
@@ -110,10 +120,13 @@ impl RustTarget {
                 slices.len()
             )));
         }
-        if args
-            .into_iter()
-            .any(|ty| !matches!(ty, Some(ValueType::Scalar(_))))
-        {
+        if args.into_iter().enumerate().any(|(i, ty)| {
+            if self.raw_operand(i) {
+                ty != Some(ValueType::RawPtr)
+            } else {
+                !matches!(ty, Some(ValueType::Scalar(_)))
+            }
+        }) {
             return Err(crate::BuildError::verify(format!(
                 "expected scalar operands for {}",
                 self.name()
@@ -157,7 +170,14 @@ impl RustTarget {
             .expect("a checked Rust call has a valid packet");
         let (entry, context, operation, header) = match self {
             Self::Context { context, operation } => (&CONTEXT_CALL, Some(context), operation, 0),
-            Self::Static(_) => (&STATIC_CALL, None, 0, crate::runtime_context::STATIC_HEADER),
+            Self::Static(_) => {
+                let entry = if self.registers_drop() {
+                    &crate::runtime_context::REGISTER_DROP_CALL
+                } else {
+                    &STATIC_CALL
+                };
+                (entry, None, 0, crate::runtime_context::STATIC_HEADER)
+            }
         };
         let mut stores = Vec::new();
         if let Self::Static(symbol) = self {
@@ -168,7 +188,11 @@ impl RustTarget {
         }
         stores.extend((0..words).map(|n| PacketStore {
             at: header + n as u32 * ContextArguments::WORD_BYTES,
-            value: PacketValue::Word(n),
+            value: if self.raw_operand(n) {
+                PacketValue::RawPointer(n)
+            } else {
+                PacketValue::Word(n)
+            },
         }));
         for (index, &ContextSlice { slice, writable }) in slices.iter().enumerate() {
             let at = header + layout.slices_at + index as u32 * ContextArguments::SLICE_BYTES;

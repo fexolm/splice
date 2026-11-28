@@ -188,16 +188,20 @@ impl LlvmKernel {
         ) -> splice_core::Result<lower::Staged>,
     ) -> splice_core::Result<Self> {
         Llvm::version()?;
-        let (owner, entry) = jit::Jit::compile(auto_vectorize, options, populate)?;
+        let (owner, entry, requires_unsafe, requires_drop_scope) =
+            jit::Jit::compile(auto_vectorize, options, populate)?;
         Ok(Self {
             _owner: owner,
             entry,
             // Code compiled for SVE on a power-of-two vector length uses
             // scalable vectors; see `target::scalable`.
-            interface: Interface::new(signature).with_thread_vector_length(
-                options.target,
-                target::Machine::new(&options.target).scalable,
-            ),
+            interface: Interface::new(signature)
+                .with_unsafe_entry(requires_unsafe)
+                .with_drop_scope(requires_drop_scope)
+                .with_thread_vector_length(
+                    options.target,
+                    target::Machine::new(&options.target).scalable,
+                ),
         })
     }
 }

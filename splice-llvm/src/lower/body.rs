@@ -815,6 +815,7 @@ impl<'a, 'ctx> Body<'a, 'ctx> {
         for &PacketStore { at, value } in &plan.stores {
             let value: BasicValueEnum<'ctx> = match value {
                 PacketValue::Word(n) => self.word(args[n])?.into(),
+                PacketValue::RawPointer(n) => self.value(args[n])?,
                 PacketValue::Data(ptr) => self.value(ptr)?,
                 PacketValue::Length(len) => self.load(len)?.into(),
                 PacketValue::Tag(tag) => word.const_int(u64::from(tag), false).into(),
@@ -860,6 +861,115 @@ impl<'a, 'ctx> Body<'a, 'ctx> {
         let result = simd::llvm_type(self.ctx, self.machine.vector_bytes, result);
         let value = self.builder.build_load(result, packet, "")?;
         self.store(dst, value)
+    }
+
+    pub(super) fn raw_memory(
+        &mut self,
+        dst: Option<Reg>,
+        op: splice_core::hir::RawMemory,
+        args: &[Reg],
+    ) -> Built<()> {
+        use inkwell::attributes::{Attribute, AttributeLoc};
+        use splice_core::hir::RawMemory::*;
+        let ptr = self.ctx.ptr_type(inkwell::AddressSpace::default());
+        let index = self.ctx.i64_type();
+        let b = &self.builder;
+        let value: BasicValueEnum<'ctx> = match op {
+            Alloc | Realloc | Dealloc => {
+                let target = op.heap_call().unwrap();
+                let entry = index
+                    .const_int(target.entry() as usize as u64, false)
+                    .const_to_pointer(ptr);
+                let signature = ptr.fn_type(
+                    &[ptr.into(), index.into(), index.into(), index.into()],
+                    false,
+                );
+                let null = ptr.const_null().into();
+                let zero = index.const_zero().into();
+                let operands: [BasicMetadataValueEnum<'ctx>; 4] = match args {
+                    [size, align] => [
+                        null,
+                        self.value(*size)?.into(),
+                        self.value(*align)?.into(),
+                        zero,
+                    ],
+                    [p, size, align] => [
+                        self.value(*p)?.into(),
+                        self.value(*size)?.into(),
+                        self.value(*align)?.into(),
+                        zero,
+                    ],
+                    [p, size, align, new] => [
+                        self.value(*p)?.into(),
+                        self.value(*size)?.into(),
+                        self.value(*align)?.into(),
+                        self.value(*new)?.into(),
+                    ],
+                    _ => unreachable!("validated raw memory operands"),
+                };
+                let call = b.build_indirect_call(signature, entry, &operands, "")?;
+                if target.returns_allocation() {
+                    // This allocator returns fresh storage on success.
+                    // A successful realloc ends the old allocation.
+                    call.add_attribute(
+                        AttributeLoc::Return,
+                        self.ctx
+                            .create_enum_attribute(Attribute::get_named_enum_kind_id("noalias"), 0),
+                    );
+                    call.try_as_basic_value().unwrap_basic()
+                } else {
+                    return Ok(());
+                }
+            }
+            Add(ty) => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let offset = self.load(args[1])?;
+                let ty = if ty == ScalarType::Bool {
+                    self.ctx.i8_type().into()
+                } else {
+                    scalar_type(self.ctx, ty)
+                };
+                // SAFETY: raw add requires an in-bounds pointer offset.
+                unsafe { b.build_in_bounds_gep(ty, base, &[offset], "")? }.into()
+            }
+            Address => b
+                .build_ptr_to_int(self.value(args[0])?.into_pointer_value(), index, "")?
+                .into(),
+            Read(ty) => {
+                let base = self.value(args[0])?.into_pointer_value();
+                if ty == ScalarType::Bool {
+                    let byte = b.build_load(self.ctx.i8_type(), base, "")?.into_int_value();
+                    b.build_int_truncate(byte, self.ctx.bool_type(), "")?.into()
+                } else {
+                    b.build_load(scalar_type(self.ctx, ty), base, "")?
+                }
+            }
+            StoreI32Vector => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let value = self.value(args[1])?.into_vector_value();
+                b.build_store(base, value)?
+                    .set_alignment(4)
+                    .expect("i32 alignment");
+                return Ok(());
+            }
+            GatherI32Vector => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let indices = self.value(args[1])?.into_vector_value();
+                self.gather_i32_ptr(base, indices)?.into()
+            }
+            Write(ty) => {
+                let base = self.value(args[0])?.into_pointer_value();
+                let mut value = self.value(args[1])?;
+                if ty == ScalarType::Bool {
+                    value = b
+                        .build_int_z_extend(value.into_int_value(), self.ctx.i8_type(), "")?
+                        .into();
+                }
+                b.build_store(base, value)?;
+                return Ok(());
+            }
+        };
+        self.store(dst.expect("a validated raw memory result"), value)
     }
 
     /// A scalar register as the 8-byte word of a Rust call operand: its

@@ -1,5 +1,6 @@
 //! A synchronous Rust dispatcher borrowed for one native invocation.
-use splice_target::abi::{RustFunction, Trap, rust_entry};
+use splice_target::abi::{RustFunction, Trap, rust_entry, rust_entry_status};
+pub(crate) mod drops;
 use std::{
     fmt,
     hash::{Hash, Hasher},
@@ -259,8 +260,15 @@ struct SliceView {
 /// operation's `u64` result goes back the same way (see
 /// [`crate::frontend::scalar::ImportWord`]).
 pub struct ContextArguments<'a> {
-    words: &'a [u64],
+    words: &'a [PacketWord],
     slices: std::slice::Iter<'a, SliceView>,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+union PacketWord {
+    bits: u64,
+    pointer: *mut u8,
 }
 
 /// Layout of a native callback packet. Words start at byte zero, and the
@@ -276,8 +284,25 @@ pub struct StaticRustSymbol {
     name: &'static str,
     words: u32,
     slices: u32,
-    invoke: fn(ContextArguments<'_>) -> u64,
+    operation: StaticOperation,
 }
+
+#[derive(Debug)]
+enum StaticOperation {
+    Call(fn(ContextArguments<'_>) -> u64),
+    RegisterDrop {
+        raw: &'static [bool],
+        destructor: fn(ContextArguments<'_>),
+    },
+    DropLast,
+}
+
+pub(crate) static DROP_LAST: StaticRustSymbol = StaticRustSymbol {
+    name: "drop",
+    words: 0,
+    slices: 0,
+    operation: StaticOperation::DropLast,
+};
 
 impl StaticRustSymbol {
     /// # Panics
@@ -303,8 +328,30 @@ impl StaticRustSymbol {
             name,
             words,
             slices,
-            invoke,
+            operation: StaticOperation::Call(invoke),
         }
+    }
+
+    #[doc(hidden)]
+    pub const fn new_drop(raw: &'static [bool], destructor: fn(ContextArguments<'_>)) -> Self {
+        assert!(raw.len() <= (i32::MAX as usize - STATIC_HEADER as usize) / 8);
+        Self {
+            name: "register_drop",
+            words: raw.len() as u32,
+            slices: 0,
+            operation: StaticOperation::RegisterDrop { raw, destructor },
+        }
+    }
+
+    pub(crate) fn registers_drop(&self) -> bool {
+        matches!(
+            self.operation,
+            StaticOperation::RegisterDrop { .. } | StaticOperation::DropLast
+        )
+    }
+
+    pub(crate) fn raw_operand(&self, i: usize) -> bool {
+        matches!(self.operation, StaticOperation::RegisterDrop { raw, .. } if raw[i])
     }
 
     pub fn name(&self) -> &'static str {
@@ -342,7 +389,13 @@ impl<'a> ContextArguments<'a> {
 
     /// The bits of operand `index`; only those of its type are meaningful.
     pub fn word(&self, index: usize) -> u64 {
-        self.words[index]
+        // SAFETY: all eight bytes of every word are initialized.
+        unsafe { self.words[index].bits }
+    }
+
+    pub(crate) fn pointer(&self, index: usize) -> *mut u8 {
+        // SAFETY: native code writes this typed pointer as an entire word.
+        unsafe { self.words[index].pointer }
     }
 
     fn next<T: crate::BufferElement>(&mut self) -> &'a SliceView {
@@ -407,6 +460,11 @@ pub(crate) static STATIC_CALL: RustFunction = RustFunction {
     entry: invoke_static,
 };
 
+pub(crate) static REGISTER_DROP_CALL: RustFunction = RustFunction {
+    name: "register_drop",
+    entry: invoke_static,
+};
+
 /// The entry of a context operation.
 ///
 /// # Safety
@@ -461,7 +519,7 @@ unsafe extern "C" fn invoke_static(
     // SAFETY: native lowering stores the static descriptor's address at the
     // start of the aligned packet.
     let symbol = unsafe { &*packet.cast::<*const StaticRustSymbol>().read() };
-    rust_entry(|| {
+    rust_entry_status(|| {
         // SAFETY: the checked native caller supplies live, aligned,
         // initialized operands of the symbol's shape and the verified slice
         // views for the duration of this call.
@@ -472,7 +530,21 @@ unsafe extern "C" fn invoke_static(
                 symbol.slices,
             )
         };
-        let result = (symbol.invoke)(arguments);
+        let result = match symbol.operation {
+            StaticOperation::Call(operate) => operate(arguments),
+            StaticOperation::RegisterDrop { destructor, .. } => {
+                if let Err(trap) = drops::register(destructor, arguments) {
+                    return trap.status();
+                }
+                0
+            }
+            StaticOperation::DropLast => {
+                if let Err(trap) = drops::pop() {
+                    return trap.status();
+                }
+                0
+            }
+        };
         // SAFETY: the result overwrites the header, which was read above;
         // the packet is at least 8 aligned, writable bytes.
         unsafe { packet.cast::<u64>().write(result) };
@@ -494,7 +566,7 @@ unsafe fn arguments<'a>(packet: *mut u8, words: u32, slices: u32) -> ContextArgu
     // SAFETY: the caller's contract.
     unsafe {
         ContextArguments {
-            words: std::slice::from_raw_parts(packet.cast::<u64>(), words as usize),
+            words: std::slice::from_raw_parts(packet.cast::<PacketWord>(), words as usize),
             slices: std::slice::from_raw_parts(packet.add(slices_at).cast(), slices as usize)
                 .iter(),
         }

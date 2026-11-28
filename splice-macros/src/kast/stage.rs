@@ -195,6 +195,7 @@ impl Pass<'_, '_> {
                 level
             }
             Expr::Block(block) => self.block(&block.block, control),
+            Expr::Unsafe(block) => self.block(&block.block, control),
             Expr::If(branch) => {
                 let cond = self.expr(&branch.cond, control);
                 let control = control || !cond.known();
@@ -257,8 +258,7 @@ impl Pass<'_, '_> {
             }
             Expr::Call(call) => {
                 let operands = self.operands(&call.args, control);
-                let constructor =
-                    matches!(&*call.func, Expr::Path(p) if crate::scalar::simd_path(p));
+                let constructor = matches!(&*call.func, Expr::Path(p) if crate::scalar::simd_path(p) || crate::scalar::heap_path(p));
                 operands.max(if constructor {
                     Level::Runtime
                 } else if self.host {

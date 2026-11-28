@@ -179,8 +179,14 @@ impl Rules<'_> {
             }
             Op::TrapIf(cond, trap) => return Inst::TrapIf(self.input(cond), trap),
             Op::Trap(trap) => return Inst::Trap(trap),
-            Op::PtrOffset(base, index, scale) => {
-                return Inst::Offset(scale, self.dst(), self.input(base), self.input(index));
+            Op::PtrOffset(base, index, scale) | Op::PtrOffsetWide(base, index, scale) => {
+                return Inst::Offset(
+                    scale,
+                    self.dst(),
+                    self.input(base),
+                    self.input(index),
+                    matches!(op, Op::PtrOffsetWide(..)),
+                );
             }
             Op::Load(ty, ptr) => return Inst::Load(ty, self.dst(), self.input(ptr)),
             Op::Store(ptr, v) => {
@@ -207,6 +213,9 @@ impl Rules<'_> {
             Op::Call(site) => return self.call(site, callee),
             Op::RustCall(function, args) => {
                 return Inst::RustCall(function, args.map(|arg| self.input(arg)), self.dst());
+            }
+            Op::HeapCall(function, args) => {
+                return Inst::HeapCall(function, args.map(|arg| self.input(arg)), self.dst());
             }
             Op::Bin(kind, a, b) if vector => self.vector_binary(kind, a, b),
             Op::Bin(kind, a, b) => self.scalar_binary(kind, a, b),

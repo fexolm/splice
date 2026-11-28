@@ -40,6 +40,12 @@ macro_rules! scalar_types {
 
         impl ScalarType {
             pub const ALL: [Self; [$(Self::$variant),*].len()] = [$(Self::$variant),*];
+            pub(super) const fn raw_store_operands(self) -> &'static [super::ValueType] {
+                use super::ValueType;
+                match self {
+                    $(Self::$variant => &[ValueType::RawPtr, ValueType::Scalar(Self::$variant)],)*
+                }
+            }
             const INFO: [ScalarInfo; Self::ALL.len()] = [$(ScalarInfo {
                 name: $name,
                 bits: $bits,

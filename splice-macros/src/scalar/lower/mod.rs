@@ -7,6 +7,7 @@ mod control;
 pub(super) use comptime::foldable_signature;
 pub(crate) use comptime::uses_stage_requirements;
 pub(super) use context::Context;
+pub(crate) mod heap;
 mod host;
 pub(crate) use host::overflow_prologue;
 mod memory;
@@ -40,6 +41,7 @@ pub(super) enum Scalar {
     Inferred,
     Vector(Elem),
     Mask(Elem),
+    RawPtr(Primitive),
 }
 impl Scalar {
     pub(in crate::scalar) const I32: Self = Self::Number(Primitive::I32);
@@ -51,6 +53,11 @@ impl Scalar {
         }
     }
     pub(super) fn from_type(ty: &syn::Type, types: &[&Ident]) -> Option<Self> {
+        if let syn::Type::Ptr(ptr) = ty {
+            return Primitive::of(&ptr.elem)
+                .filter(|p| p.is_kernel_scalar())
+                .map(Self::RawPtr);
+        }
         if let Some(t) = simd::vector_type(ty, types) {
             return Some(t);
         }
@@ -104,6 +111,7 @@ enum Stage {
     Word(Scalar),
     Reg(Scalar),
     Buffer(BufferType),
+    Layout,
     Unit,
     Never,
 }
@@ -129,6 +137,7 @@ pub(super) enum Binding {
     Columns,
     Reg(Scalar, bool),
     Buffer(BufferType),
+    Layout,
     /// A struct value (a `frontend::record::Record`), mutable or not: a
     /// struct parameter, or a local read from one or from a slice.
     Record(bool),
@@ -175,6 +184,7 @@ pub(super) struct LoopFrame {
     /// `break value` that leaves it.
     value: Ident,
     value_type: std::rc::Rc<std::cell::Cell<Option<Scalar>>>,
+    drop_depth: usize,
 }
 
 /// The mandatory evaluator of a body: its exit label, whether it evaluates
@@ -204,6 +214,7 @@ pub(super) struct Lower<'a> {
     pub(super) fish: TokenStream,
     /// Enclosing loops, innermost last.
     pub(super) loops: Vec<LoopFrame>,
+    pub(super) drops: Vec<Ident>,
     pub(super) region_depth: usize,
     /// The label a fault in printed code breaks to: set only by the printer.
     pub(super) source_fault: Option<syn::Lifetime>,
@@ -283,6 +294,7 @@ impl Lower<'_> {
             reaches_end: name("reaches_end"),
             value: name("loop_value"),
             value_type: std::rc::Rc::default(),
+            drop_depth: self.drops.len(),
         };
         self.loops.push(frame.clone());
         frame
@@ -376,6 +388,7 @@ impl Lower<'_> {
                     Scalar::Bool => "expected a runtime bool condition".into(),
                     Scalar::Inferred => "expected a runtime scalar".into(),
                     Scalar::Vector(_) | Scalar::Mask(_) => "SIMD operand type mismatch".into(),
+                    Scalar::RawPtr(_) => "expected a raw pointer of the same element type".into(),
                 };
                 return err(at, &message);
             }
@@ -558,6 +571,7 @@ impl Lower<'_> {
             Some(Binding::Reg(t, false)) => Value::new(Stage::Reg(t), p),
             Some(Binding::Word(t)) => Value::new(Stage::Word(t), p),
             Some(Binding::Buffer(writable)) => Value::new(Stage::Buffer(writable), p),
+            Some(Binding::Layout) => Value::new(Stage::Layout, p),
             Some(Binding::Context | Binding::Aggregate(_)) => {
                 let root = self.root;
                 Value::new(
@@ -587,9 +601,11 @@ impl Lower<'_> {
         } else {
             self.reg(value, self.result_type, at)?
         };
+        let cleanup = self.drop_locals(0);
         Ok(emit!({
             let __splice_value = #value;
             __splice_builder.assign(__splice_result, __splice_value)?;
+            #cleanup
             __splice_builder.jump(__splice_return_label)?;
         }))
     }
@@ -670,6 +686,7 @@ impl Lower<'_> {
                 }
                 Binding::Columns
                 | Binding::Context
+                | Binding::Layout
                 | Binding::Aggregate(_)
                 | Binding::Record(_) => return None,
             };
@@ -723,7 +740,19 @@ impl Lower<'_> {
                 _ => return err(s, "expected a let binding or scalar kernel expression"),
             }
         }
-        Ok(Value::new(tail.stage, emit!({#prefix #tail})))
+        if tail.stage == Stage::Never || scope.drops.len() == self.drops.len() {
+            return Ok(Value::new(tail.stage, emit!({#prefix #tail})));
+        }
+        let cleanup = scope.drop_locals(self.drops.len());
+        Ok(Value::new(
+            tail.stage,
+            emit!({
+                #prefix
+                let __splice_block_result = #tail;
+                #cleanup
+                __splice_block_result
+            }),
+        ))
     }
     fn local(&mut self, local: &syn::Local) -> Result<TokenStream> {
         let Some(init) = &local.init else {
@@ -750,6 +779,14 @@ impl Lower<'_> {
         let pat = &local.pat;
         if matches!(pat, Pat::Wild(_)) {
             return Ok(emit!(let _ = #value;));
+        }
+        if value.stage == Stage::Layout {
+            let pat = if let Pat::Type(typed) = pat {
+                &*typed.pat
+            } else {
+                pat
+            };
+            return self.local_layout(pat, value);
         }
         if value.stage.is_host() && !self.body.runtime_local(local) {
             self.bind(pat, Binding::Host(self.region_depth));
@@ -902,9 +939,16 @@ impl Lower<'_> {
         if let Some(v) = self.qualified_simd(e, hint)? {
             return Ok(v);
         }
+        if let Expr::MethodCall(method) = e
+            && let Some(layout) = self.checked_layout(method)?
+        {
+            return Ok(layout);
+        }
         if let Expr::Call(call) = e
             && let Expr::Path(path) = call.func.as_ref()
-            && let Some(value) = self.qualified_math(call, path)?
+            && let Some(value) = self
+                .heap_call(call, path)?
+                .or(self.qualified_math(call, path)?)
         {
             return Ok(value);
         }
@@ -922,6 +966,7 @@ impl Lower<'_> {
             Expr::Paren(x) => self.expr_with_hint(&x.expr, hint),
             Expr::Group(x) => self.expr_with_hint(&x.expr, hint),
             Expr::Block(x) if x.label.is_none() => self.block_with_hint(&x.block, hint),
+            Expr::Unsafe(x) => self.block_with_hint(&x.block, hint),
             Expr::If(x) => self.if_expr(x, hint),
             Expr::Match(x) => self.match_expr(x, hint),
             Expr::While(x) => self.staged_loop(e, || {
@@ -959,6 +1004,11 @@ impl Lower<'_> {
                 // A register holding a reference is a slice element read by
                 // `for x in xs`: rustc checked that `*x` names its value.
                 if matches!(op, UnOp::Deref(_)) {
+                    if let Scalar::RawPtr(pointee) = t {
+                        let ty = Scalar::of(pointee).expect("a supported raw element");
+                        let scalar = self.scalar_type(ty);
+                        return Ok(self.raw(emit!(Read(#scalar)), &[v.code], Stage::Reg(ty)));
+                    }
                     return Ok(v);
                 }
                 if matches!(t, Scalar::Vector(_) | Scalar::Mask(_)) {
@@ -982,6 +1032,13 @@ impl Lower<'_> {
             Expr::MethodCall(_) => self.method(e, hint),
             Expr::Reference(x) => self.reference(x),
             Expr::Field(field) => match self.aggregate_field(field) {
+                Some((value, kind @ Scalar::RawPtr(_), _)) => {
+                    let root = self.root;
+                    Ok(Value::new(
+                        Stage::Reg(kind),
+                        emit!(#root::frontend::scalar::RunArg::reg(#value, __splice_builder)?),
+                    ))
+                }
                 Some((value, kind, _)) => Ok(Value::new(Stage::Word(kind), value)),
                 // Reports the runtime value the field reads.
                 None => Ok(Value::new(Stage::Host, self.host_code(e)?)),
@@ -1003,6 +1060,35 @@ impl Lower<'_> {
     ) -> Result<Value> {
         if let Some(value) = self.record_assignment(left, right, op)? {
             return Ok(value);
+        }
+        if let Expr::Unary(unary) = left
+            && matches!(unary.op, UnOp::Deref(_))
+        {
+            let pointer = self.expr(&unary.expr)?;
+            if let Stage::Reg(Scalar::RawPtr(pointee)) = pointer.stage {
+                let kind = Scalar::of(pointee).expect("a raw pointer to a kernel scalar");
+                let ty = self.scalar_type(kind);
+                let rhs = self.operand(right, kind)?;
+                let ptr = pointer.code;
+                let store = self.raw(
+                    emit!(Write(#ty)),
+                    &[emit!(__splice_address), emit!(__splice_written)],
+                    Stage::Unit,
+                );
+                let operands = if let Some((op, _)) = op {
+                    let load = self.raw(
+                        emit!(Read(#ty)),
+                        &[emit!(__splice_address)],
+                        Stage::Reg(kind),
+                    );
+                    let updated = self.operator_bin(op, load.code, emit!(__splice_rhs));
+                    emit!(let __splice_rhs = #rhs; let __splice_address = #ptr; let __splice_written = #updated;)
+                } else {
+                    // Ordinary assignment evaluates the value before the place.
+                    emit!(let __splice_written = #rhs; let __splice_address = #ptr;)
+                };
+                return Ok(Value::unit(emit!({ #operands #store })));
+            }
         }
         if let Expr::Index(index) = left {
             if self.body.known(expr) {
@@ -1074,6 +1160,23 @@ impl Lower<'_> {
         };
         if matches!(t, Scalar::Vector(_) | Scalar::Mask(_)) {
             return self.simd_binary(t, op, left, right, x);
+        }
+        if matches!(t, Scalar::RawPtr(_)) {
+            let operation = match op {
+                Eq(_) => "Eq",
+                Ne(_) => "Ne",
+                _ => return err(x, "only equality comparison is supported on raw pointers"),
+            };
+            let left = self.reg(left, t, &x.left)?;
+            let right = self.reg(right, t, &x.right)?;
+            let addr = |value| {
+                self.raw(emit!(Address), &[value], Stage::Reg(Scalar::Index))
+                    .code
+            };
+            return Ok(Value::new(
+                Stage::Reg(Scalar::Bool),
+                self.bin(operation, addr(left), addr(right)),
+            ));
         }
         let index = [left.stage, right.stage]
             .iter()

@@ -17,6 +17,7 @@ pub(super) use int::{Alu, Cond, Int, IntUnary, Shift};
 use regalloc2::{MachineEnv, Operand, PReg, PRegSet, RegClass, VReg};
 use simd::packed::rearrange::PairedShuffle;
 use simd::{MaskedMemory, Native};
+use splice_target::heap::HeapCall;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum VectorMask<R> {
@@ -279,6 +280,7 @@ pub(super) enum Inst {
         clobbers: ClobberId,
     },
     RustCall(&'static RustFunction, [VReg; 4], VReg),
+    HeapCall(HeapCall, [VReg; 4], VReg),
     /// Address of the frame's scratch memory at a byte offset, with the
     /// region's size in bytes.
     CallScratch(u32, u32, VReg),
@@ -592,7 +594,7 @@ impl TargetInst for Inst {
             | Self::DebugStore(_, _, v)
             | Self::Branch(v) => out.push(O::reg_use(v)),
             Self::Call { dst, .. } => out.push(O::reg_fixed_def(dst, return_reg(dst))),
-            Self::RustCall(_, args, dst) => {
+            Self::RustCall(_, args, dst) | Self::HeapCall(_, args, dst) => {
                 out.extend(
                     args.into_iter()
                         .zip(machine.abi.args)
@@ -618,7 +620,7 @@ impl TargetInst for Inst {
         };
         match self {
             Self::Call { clobbers, .. } => details.clobbers[*clobbers],
-            Self::RustCall(..) => {
+            Self::RustCall(..) | Self::HeapCall(..) => {
                 let mut regs = callee();
                 regs.remove(AX);
                 regs

@@ -81,6 +81,7 @@ impl Schedulable for Inst {
             | Self::Fallback(_)
             | Self::Call { .. }
             | Self::RustCall(..)
+            | Self::HeapCall(..)
             | Self::Argv(_)
             | Self::LoadArg { .. }
             | Self::DebugStore(..)

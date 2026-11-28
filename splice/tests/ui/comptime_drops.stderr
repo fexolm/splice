@@ -50,35 +50,3 @@ note: the above error was encountered while instantiating `fn dropless::<Probe>`
    | ^^^^^^^^^
    |
    = note: this note originates in the attribute macro `kernel` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0080]: evaluation panicked: a kernel cannot build an aggregate with drop glue; build it in a Rust function and call that
- --> $RUST/core/src/panic.rs
-  |
-  = note: evaluation of `splice::frontend::scalar::dropless_aggregate::<Guard>::{constant#0}` failed here
-  |
- ::: $WORKSPACE/splice-core/src/frontend/scalar.rs
-  |
-  | /         assert!(
-  | |             !std::mem::needs_drop::<T>(),
-  | |             "a kernel cannot build an aggregate with drop glue; build it in a Rust function and call that"
-  | |         );
-  | |_________- in this macro invocation
-
-note: erroneous constant encountered
- --> $WORKSPACE/splice-core/src/frontend/scalar.rs
-  |
-  | /     const {
-  | |         assert!(
-  | |             !std::mem::needs_drop::<T>(),
-  | |             "a kernel cannot build an aggregate with drop glue; build it in a Rust function and call that"
-  | |         );
-  | |     }
-  | |_____^
-
-note: the above error was encountered while instantiating `fn dropless_aggregate::<Guard>`
-  --> tests/ui/comptime_drops.rs:38:1
-   |
-38 | #[kernel]
-   | ^^^^^^^^^
-   |
-   = note: this note originates in the attribute macro `kernel` (in Nightly builds, run with -Z macro-backtrace for more info)

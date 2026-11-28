@@ -21,6 +21,7 @@ impl Owner {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Param {
     Buffer,
+    I32Ptr,
     Splat,
     Count,
     Offset,
@@ -144,6 +145,30 @@ registry! {
     },
     (Owner::Lane, "gather") => {
         rule!((; src: Buffer, indices: Indices) -> Vector, __SpliceOp::Gather(src), [indices])
+    },
+    (Owner::Lane, "store_ptr") => Signature {
+        receiver: true,
+        params: &[Param::I32Ptr],
+        result: Output::Unit,
+        lower: |values| {
+            let [value, ptr] = values else { unreachable!("SIMD store operands") };
+            emit!({
+                let (value, ptr) = (#value, #ptr);
+                __splice_builder.raw_memory(__SpliceRaw::StoreI32Vector, &[ptr, value])?
+            })
+        },
+    },
+    (Owner::Lane, "gather_ptr") => Signature {
+        receiver: false,
+        params: &[Param::I32Ptr, Param::Indices],
+        result: Output::Vector,
+        lower: |values| {
+            let [ptr, indices] = values else { unreachable!("SIMD gather operands") };
+            emit!({
+                let (ptr, indices) = (#ptr, #indices);
+                __splice_builder.raw_memory(__SpliceRaw::GatherI32Vector, &[ptr, indices])?
+            })
+        },
     },
     (Owner::Lane, "gather_select") => {
         rule!((; src: Buffer, mask: Mask, indices: Indices, fallback: Vector) -> Vector, __SpliceOp::GatherSelect(src), [indices, mask, fallback])

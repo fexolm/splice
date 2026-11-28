@@ -1,0 +1,127 @@
+# The checked source index and the raw destination index represent the same
+# induction. The latch can increment the narrow index without clamping.
+fn main(src:ptr len:i32 dst:ptr cap:i32) -> usize
+  slice src len read4
+  slice dst cap write4
+  n = cast usize len
+  zero = literal usize 0
+  initial = const 0
+  one = literal usize 1
+  max = literal usize 0x7fffffff
+  jump head(zero initial)
+block head(i:usize narrow:i32)
+  more = lt i n
+  br more body(i narrow) | done(i)
+block body(j:usize k:i32)
+  bounds k len
+  at = offset src k 4
+  x = load i32 at
+  target = offset_wide dst j 4
+  store target x
+  next = add j one
+  clipped = min next max
+  next32 = cast i32 clipped
+  jump head(next next32)
+block done(result:usize)
+  ret result
+
+@source check: offset_wide
+@opt not: bounds
+@opt not: min
+@opt not: offset_wide
+@opt check: ret
+@run 2 2 -> 2 | 34 12 00 00 78 56 00 00 | 34 12 00 00 78 56 00 00 | 00 00 00 00 00 00 00 00 | 34 12 00 00 78 56 00 00
+@run 0 0 -> 0 | 00 | 00 | 00 | 00
+
+---
+
+# Bounding the induction by the source length does not prove a check
+# against the destination length. The first store remains visible on trap.
+fn main(src:ptr len:i32 dst:ptr cap:i32) -> i32
+  slice src len read4
+  slice dst cap write4
+  n = cast usize len
+  zero = literal usize 0
+  initial = const 0
+  one = literal usize 1
+  max = literal usize 0x7fffffff
+  jump head(zero initial)
+block head(i:usize narrow:i32)
+  more = lt i n
+  br more body(i narrow) | done()
+block body(j:usize k:i32)
+  bounds k len
+  at = offset src k 4
+  x = load i32 at
+  bounds k cap
+  target = offset_wide dst j 4
+  store target x
+  next = add j one
+  clipped = min next max
+  next32 = cast i32 clipped
+  jump head(next next32)
+block done()
+  result = const 0
+  ret result
+
+@opt not: min
+@opt check: bounds
+@opt not: bounds
+@run 2 1 -> !bounds | 34 12 00 00 78 56 00 00 | 34 12 00 00 78 56 00 00 | 00 00 00 00 | 34 12 00 00
+
+---
+
+# An arbitrary i32 bound is not a validated slice length. Converting -1
+# to usize makes a large bound and the loop visits two indices.
+fn main(len:i32) -> i32
+  n = cast usize len
+  zero = literal usize 0
+  initial = const 0
+  one = literal usize 1
+  max = literal usize 0x7fffffff
+  jump head(zero initial)
+block head(i:usize narrow:i32)
+  more = lt i n
+  br more body() | done(narrow)
+block body()
+  second = const 1
+  stop = eq narrow second
+  br stop done(narrow) | latch()
+block latch()
+  next = add i one
+  clipped = min next max
+  next32 = cast i32 clipped
+  jump head(next next32)
+block done(r:i32)
+  ret r
+
+@opt check: min
+@run -1 -> 1
+@run 0 -> 0
+
+---
+
+# A start beyond i32::MAX leaves the loop immediately, with its full
+# usize value observable on the exit.
+fn main(src:ptr len:i32) -> usize
+  slice src len read4
+  n = cast usize len
+  start = literal usize 0x100000000
+  initial = const 2147483647
+  one = literal usize 1
+  max = literal usize 0x7fffffff
+  jump head(start initial)
+block head(i:usize narrow:i32)
+  more = lt i n
+  br more body() | done(i)
+block body()
+  bounds narrow len
+  next = add i one
+  clipped = min next max
+  next32 = cast i32 clipped
+  jump head(next next32)
+block done(r:usize)
+  ret r
+
+@opt check: min
+@run 1 -> 4294967296 | 00 00 00 00 | 00 00 00 00

@@ -67,6 +67,8 @@ impl LancyKernel {
         }
         let code = Kernel::compile(&hir, &compile_options)
             .map_err(|e| splice_core::BuildError::backend("lancy", e))?;
+        let requires_unsafe = code.uses_heap_calls();
+        let requires_drop_scope = code.uses_call_scratch() && contains_destructors(&hir);
         let mut publish = splice_jit::Publish::new(debug);
         if debug {
             debug_info::describe(&mut publish, &code, &sources);
@@ -80,9 +82,34 @@ impl LancyKernel {
         Ok(Self {
             code: publish.finish(true, code)?,
             // Lancy indexes with `i32` (see `lower::Builder::index32`).
-            interface: Interface::new(signature).with_longest_slice(i32::MAX as usize),
+            interface: Interface::new(signature)
+                .with_longest_slice(i32::MAX as usize)
+                .with_unsafe_entry(requires_unsafe)
+                .with_drop_scope(requires_drop_scope),
         })
     }
+}
+
+fn contains_destructors(root: &lancy::hir::Function) -> bool {
+    let mut pending = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(body) = pending.pop() {
+        if !seen.insert(std::ptr::from_ref(body)) {
+            continue;
+        }
+        for inst in body.blocks().flat_map(|block| body.instructions(block)) {
+            match *body.op(inst) {
+                lancy::hir::Op::RustCall(entry, _)
+                    if splice_core::call::is_drop_registration(entry) =>
+                {
+                    return true;
+                }
+                lancy::hir::Op::Call(call) => pending.push(body.call(call).0),
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Words of a call whose arguments Lancy receives on the stack.

@@ -387,6 +387,7 @@ impl Named for Inst {
                 Words::new("libcall").word(action).ty(input).ty(output)
             }
             Self::RustCall(function, ..) => Words::new("rust_call").word(function.name),
+            Self::HeapCall(function, ..) => Words::new("heap_call").word(function.name()),
             Self::CallScratch(offset, bytes, _) => {
                 Words::new("call_scratch").word(offset).word(bytes)
             }

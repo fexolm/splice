@@ -23,6 +23,7 @@ macro_rules! builders {
 
 mod common;
 mod gaps;
+mod heap;
 #[path = "large/mod.rs"]
 mod large;
 #[path = "../examples/workloads/matmul.rs"]
@@ -352,6 +353,6 @@ fn simd_hash_lookup(c: &mut Criterion) {
 criterion_group! {
     name = backends;
     config = Criterion::default().sample_size(30);
-    targets = projection, sql_plan, simd_matmul, simd_hash_lookup, large::compare, gaps::compare, micro::compare
+    targets = projection, sql_plan, simd_matmul, simd_hash_lookup, large::compare, gaps::compare, micro::compare, heap::compare
 }
 criterion_main!(backends);

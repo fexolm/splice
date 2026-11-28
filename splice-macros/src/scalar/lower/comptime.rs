@@ -217,6 +217,7 @@ impl Lower<'_> {
                     Binding::Columns
                     | Binding::Buffer(_)
                     | Binding::Context
+                    | Binding::Layout
                     | Binding::Aggregate(_)
                     | Binding::Record(_),
                 ) => rejected(),

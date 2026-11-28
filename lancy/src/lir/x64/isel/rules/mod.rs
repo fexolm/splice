@@ -158,6 +158,7 @@ impl Rules<'_> {
             Op::TrapIf(cond, trap) => Inst::TrapIf(self.input(cond), trap),
             Op::Trap(trap) => Inst::Trap(trap),
             Op::PtrOffset(base, index, scale) => self.pointer_offset(base, index, scale)?,
+            Op::PtrOffsetWide(base, index, scale) => self.wide_pointer_offset(base, index, scale),
             Op::Load(ty, ptr) => self.load(ty, ptr)?,
             Op::Store(ptr, value) => self.store(ptr, value)?,
             Op::DebugStore(offset, value) => {
@@ -185,6 +186,9 @@ impl Rules<'_> {
             Op::Call(site) => self.call(site, callee),
             Op::RustCall(function, args) => {
                 Inst::RustCall(function, args.map(|arg| self.input(arg)), self.dst())
+            }
+            Op::HeapCall(function, args) => {
+                Inst::HeapCall(function, args.map(|arg| self.input(arg)), self.dst())
             }
             op => self.numeric(op)?,
         })

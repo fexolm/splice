@@ -881,6 +881,12 @@ impl Function {
             ));
         }
         let args: Vec<_> = args.iter().map(|&x| x as u32 as u64).collect();
+        let module = self
+            .verified_module()
+            .map_err(|error| InterpretError::Invalid(error.to_string()))?;
+        if module.functions.values().any(|body| body.has_heap_calls) {
+            return Err(InterpretError::Unsupported("raw heap calls"));
+        }
         // SAFETY: no pointer can enter a verified function through this signature.
         unsafe { self.interpret_raw(&args) }.map(|v| v as i32)
     }
@@ -949,8 +955,12 @@ impl Function {
                 }
             }
         }
-        self.verified_module()
+        let module = self
+            .verified_module()
             .map_err(|error| InterpretError::Invalid(error.to_string()))?;
+        if module.functions.values().any(|body| body.has_heap_calls) {
+            return Err(InterpretError::Unsupported("raw heap calls"));
+        }
         if self.param_types().contains(&Type::Ptr) {
             // SAFETY: buffer mode services every load/store through checked accesses.
             unsafe { interpret::run(self, args.to_vec(), Some(buffers)) }

@@ -1121,6 +1121,69 @@ impl KernelBuilder for Builder {
         }
         Ok(dst)
     }
+    fn raw_memory(
+        &mut self,
+        op: splice_core::hir::RawMemory,
+        args: &[Reg],
+    ) -> splice_core::Result<Option<Reg>> {
+        use splice_core::hir::RawMemory::*;
+        let dst = op.output().map(|ty| self.result(ty)).transpose()?;
+        if !self.reachable() {
+            return Ok(dst);
+        }
+        let instruction = match op {
+            Alloc | Realloc | Dealloc => {
+                let zero = self.value(Op::Literal(hir::Lane::Usize, 0));
+                let actuals = match args {
+                    [size, align] => [zero, self.read(*size), self.read(*align), zero],
+                    [ptr, size, align] => {
+                        [self.read(*ptr), self.read(*size), self.read(*align), zero]
+                    }
+                    [ptr, size, align, new] => [
+                        self.read(*ptr),
+                        self.read(*size),
+                        self.read(*align),
+                        self.read(*new),
+                    ],
+                    _ => unreachable!("validated raw memory operands"),
+                };
+                Op::HeapCall(op.heap_call().unwrap(), actuals)
+            }
+            Add(ty) => Op::PtrOffsetWide(self.read(args[0]), self.read(args[1]), simd::stride(ty)),
+            Address => Op::Bitcast(hir::Type::Usize, self.read(args[0])),
+            Read(ScalarType::Bool) => {
+                let ptr = self.read(args[0]);
+                let byte = self.value(Op::Load(hir::Type::U8, ptr));
+                let zero = self.value(Op::Literal(hir::Lane::U8, 0));
+                Op::Bin(hir::Binary::Ne, byte, zero)
+            }
+            Read(ty) => Op::Load(scalar_type(ty), self.read(args[0])),
+            StoreI32Vector => Op::Store(self.read(args[0]), self.read(args[1])),
+            GatherI32Vector => {
+                let (base, indices) = (self.read(args[0]), self.read(args[1]));
+                self.gather_i32(base, indices)
+            }
+            Write(ty) => {
+                let ptr = self.read(args[0]);
+                let value = self.read(args[1]);
+                let value = if ty == ScalarType::Bool {
+                    let one = self.const32(1);
+                    let bit = self.value(Op::Bin(hir::Binary::And, value, one));
+                    self.value(Op::Cast(hir::Type::U8, bit))
+                } else {
+                    value
+                };
+                Op::Store(ptr, value)
+            }
+        };
+        if let Some(dst) = dst {
+            let value = self.value(instruction);
+            self.bind(dst, value);
+        } else {
+            self.effect(instruction);
+        }
+        Ok(dst)
+    }
     fn load_field(&mut self, slice: Slice, index: Reg, field: usize) -> splice_core::Result<Reg> {
         let ValueType::Ptr(kind) = self.types[slice.ptr.0 as usize] else {
             unreachable!("validated slice pointer")
@@ -1267,6 +1330,10 @@ impl KernelBuilder for Builder {
                 }
                 PacketValue::Data(ptr) => {
                     let ptr = self.read(ptr);
+                    store(self, at, ptr);
+                }
+                PacketValue::RawPointer(n) => {
+                    let ptr = self.read(args[n]);
                     store(self, at, ptr);
                 }
                 PacketValue::Length(len) => {

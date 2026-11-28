@@ -26,6 +26,7 @@ pub enum Scale {
 }
 
 pub use splice_target::abi::{RustEntry, RustFunction};
+pub(super) use splice_target::heap::HeapCall;
 
 /// Variable-sized operands live in side tables, keeping common operations inline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +58,9 @@ pub enum Op {
     Trap(crate::Trap),
     /// Base plus a signed i32 index times the byte stride, at pointer width.
     PtrOffset(Value, Value, Scale),
+    /// Base plus an unsigned pointer-width index times the byte stride.
+    /// The result stays in the base allocation or one past its end.
+    PtrOffsetWide(Value, Value, Scale),
     /// Address of `bytes` of this frame's scratch memory at an 8-byte-aligned
     /// `offset`. The frame's scratch covers its largest `offset + bytes`,
     /// starts uninitialized and holds the packets of the frame's Rust
@@ -81,6 +85,8 @@ pub enum Op {
     /// Call the Rust function with a `ptr` receiver, an `i32` operation, a
     /// `ptr` packet and an `i32` word. A trapping status stops the kernel.
     RustCall(&'static RustFunction, [Value; 4]),
+    /// A call to the Rust global allocator. Its result is the native pointer.
+    HeapCall(HeapCall, [Value; 4]),
 }
 
 /// The operation performed by an `Op::Bin` instruction.
@@ -200,13 +206,14 @@ impl Op {
                 *b = map(*b);
                 *c = map(*c);
             }
-            Self::RustCall(_, args) => {
+            Self::RustCall(_, args) | Self::HeapCall(_, args) => {
                 for arg in args {
                     *arg = map(*arg);
                 }
             }
             Self::Bin(_, a, b)
             | Self::PtrOffset(a, b, _)
+            | Self::PtrOffsetWide(a, b, _)
             | Self::Store(a, b)
             | Self::BoundsCheck(a, b) => {
                 *a = map(*a);

@@ -302,6 +302,26 @@ fn write_op(
         Op::PtrOffset(p, i, scale) => {
             write!(out, "offset {} {} {}", V(p), V(i), name_of(&SCALES, scale))
         }
+        Op::PtrOffsetWide(p, i, scale) => {
+            write!(
+                out,
+                "offset_wide {} {} {}",
+                V(p),
+                V(i),
+                name_of(&SCALES, scale)
+            )
+        }
+        Op::HeapCall(call, [ptr, size, align, new_size]) => {
+            write!(
+                out,
+                "heap_call {} {} {} {} {}",
+                call.name(),
+                V(ptr),
+                V(size),
+                V(align),
+                V(new_size)
+            )
+        }
         Op::CallScratch { offset, bytes } => write!(out, "call_scratch {offset} {bytes}"),
         Op::Load(ty, p) => write!(out, "load {} {}", TypeName(ty), V(p)),
         Op::Store(p, x) => write!(out, "store {} {}", V(p), V(x)),
@@ -762,6 +782,24 @@ impl<'a> Parser<'a, '_> {
             ["trap", name] => Op::Trap(trap(name)?),
             ["offset", p, i, scale] => {
                 Op::PtrOffset(v(p)?, v(i)?, find(&SCALES, scale, "byte stride")?)
+            }
+            ["offset_wide", p, i, scale] => {
+                Op::PtrOffsetWide(v(p)?, v(i)?, find(&SCALES, scale, "byte stride")?)
+            }
+            ["heap_call", name, ptr, size, align, new_size] => {
+                use splice_target::heap::HeapCall;
+                Op::HeapCall(
+                    find(
+                        &[
+                            (HeapCall::Alloc, "alloc"),
+                            (HeapCall::Realloc, "realloc"),
+                            (HeapCall::Dealloc, "dealloc"),
+                        ],
+                        name,
+                        "allocator call",
+                    )?,
+                    [v(ptr)?, v(size)?, v(align)?, v(new_size)?],
+                )
             }
             ["call_scratch", offset, bytes] => Op::CallScratch {
                 offset: integer(offset)?,

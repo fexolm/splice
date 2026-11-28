@@ -121,6 +121,18 @@ pub trait KernelBuilder {
         self.call_intrinsic(Intrinsic::Simd(inst), args)
     }
     fn constant(&mut self, value: Constant) -> crate::Result<Reg>;
+    /// Append an operation with the preconditions of unsafe Rust raw memory.
+    /// A backend accepting it must require an unsafe entry for the function
+    /// and all enclosing entry points, including through portable replay.
+    fn raw_memory(
+        &mut self,
+        _op: crate::hir::RawMemory,
+        _args: &[Reg],
+    ) -> crate::Result<Option<Reg>> {
+        Err(crate::BuildError::unsupported(
+            "builder does not support raw memory",
+        ))
+    }
     /// Rust's `value as to`.
     fn cast(&mut self, value: Reg, to: ScalarType) -> crate::Result<Reg>;
     /// `&slice[s..e]` for `e = min(end, len)` and `s = min(start, e)`, with

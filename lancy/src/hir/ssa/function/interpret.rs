@@ -167,6 +167,9 @@ pub(super) unsafe fn run(
                 f.read(base)
                     .wrapping_add((f.read(index) as i32 as i64 as u64) << scale as u8),
             ),
+            Op::PtrOffsetWide(base, index, scale) => {
+                word(f.read(base).wrapping_add(f.read(index) << scale as u8))
+            }
             Op::Simd(Simd::MaskedLoad {
                 address,
                 mask,
@@ -284,7 +287,7 @@ pub(super) unsafe fn run(
                 continue;
             }
             Op::DebugStore(..) | Op::DebugPoint(_) => continue,
-            Op::RustCall(..) if buffer.is_some() => {
+            Op::HeapCall(..) | Op::RustCall(..) if buffer.is_some() => {
                 return Err(InterpretError::Unsupported("Rust calls with a run buffer"));
             }
             Op::RustCall(function, [receiver, operation, packet, extra]) => {
@@ -299,6 +302,18 @@ pub(super) unsafe fn run(
                     )
                 };
                 word(u64::from(splice_target::abi::decode_status(status)?))
+            }
+            Op::HeapCall(call, [ptr, size, align, new_size]) => {
+                // SAFETY: interpret_raw's caller guarantees the allocation and
+                // ownership contracts of every heap operation reached.
+                word(unsafe {
+                    (call.entry())(
+                        f.read(ptr) as *mut u8,
+                        f.read(size) as usize,
+                        f.read(align) as usize,
+                        f.read(new_size) as usize,
+                    ) as u64
+                })
             }
             Op::CallScratch { .. } if buffer.is_some() => {
                 return Err(InterpretError::Unsupported(

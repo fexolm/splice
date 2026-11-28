@@ -219,9 +219,10 @@ impl Lower<'_> {
             None => TokenStream::new(),
         };
         let region = self.region();
+        let cleanup = self.drop_locals(frame.drop_depth);
         Ok(Value::new(
             Stage::Never,
-            emit!({#value #record __splice_builder.jump(#target)?; break #region;}),
+            emit!({#value #cleanup #record __splice_builder.jump(#target)?; break #region;}),
         ))
     }
     pub(super) fn loop_expr(

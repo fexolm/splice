@@ -4,6 +4,7 @@
 pub(crate) mod abi;
 pub(crate) mod lower;
 pub(crate) mod methods;
+pub(crate) use lower::heap::heap_path;
 pub(crate) use lower::simd::simd_path;
 use lower::{Binding, BufferType, Lower, Scalar, SliceOf};
 pub(crate) use lower::{Elem, uses_stage_requirements};
@@ -205,7 +206,7 @@ pub(super) fn expand(
             emit!(#id)
         });
         let decl = match formal {
-            Binding::Aggregate(_) | Binding::Word(_) => {
+            Binding::Aggregate(_) | Binding::Word(_) | Binding::Layout => {
                 unreachable!("local used as a formal parameter")
             }
             Binding::Host(_) => {
@@ -360,6 +361,7 @@ pub(super) fn expand(
         body: &body,
         fish: emit!(#fish),
         loops: Vec::new(),
+        drops: Vec::new(),
         region_depth: 0,
         source_fault: None,
         evaluation: None,
@@ -369,7 +371,6 @@ pub(super) fn expand(
     };
     let (evaluator, evaluable) = lower.evaluator(&native.sig, &lowered_block, module_vis, None)?;
     let code = lower.kernel_body(&lowered_block)?;
-    let dropless = lower.dropless_aggregates();
     let debug_arguments = host_names.iter().map(|id| lower.capture_constant(id));
     let source_support = emit!(#root::frontend::source);
     let overflow = lower::overflow_prologue(&root);
@@ -729,7 +730,6 @@ pub(super) fn expand(
                 let __splice_input_values: [::core::option::Option<#hir::Constant>; #arity] = [#(#support::RunArg::known_as(&#reg_names, #param_types)),*];
                 #recursion
                 #unpack
-                #dropless
                 let __splice_inputs: &[(#hir::Reg, ::core::option::Option<#hir::Constant>)] = &[#((#reg_names, __splice_input_values[#reg_indices])),*];
                 #(#copy_mutable)*
                 #(#mutable_host)*
@@ -787,9 +787,11 @@ fn stage_param(binding: Binding) -> crate::kast::Param {
         Binding::Host(_) => Param::Known,
         Binding::Reg(t, _) | Binding::Word(t) => Param::Scalar(t.primitive()),
         Binding::Buffer(buffer) => Param::Slice(buffer.elem.primitive()),
-        Binding::Columns | Binding::Context | Binding::Aggregate(_) | Binding::Record(_) => {
-            Param::Object
-        }
+        Binding::Columns
+        | Binding::Context
+        | Binding::Aggregate(_)
+        | Binding::Layout
+        | Binding::Record(_) => Param::Object,
     }
 }
 

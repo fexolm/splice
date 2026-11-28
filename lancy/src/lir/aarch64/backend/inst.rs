@@ -214,7 +214,7 @@ pub(super) enum Inst {
     Check(VReg, VReg),
     TrapIf(VReg, crate::Trap),
     Trap(crate::Trap),
-    Offset(Scale, VReg, VReg, VReg),
+    Offset(Scale, VReg, VReg, VReg, bool),
     Load(Type, VReg, VReg),
     Store(Type, VReg, VReg),
     DebugStore(Type, u32, VReg),
@@ -233,6 +233,7 @@ pub(super) enum Inst {
     LibArg(Type, usize, VReg),
     Libcall(Action, Type, Type, [Option<Type>; 3]),
     RustCall(&'static RustFunction, [VReg; 4], VReg),
+    HeapCall(splice_target::heap::HeapCall, [VReg; 4], VReg),
     /// Address of the frame's scratch memory at a byte offset, with the
     /// region's size in bytes.
     CallScratch(u32, u32, VReg),
@@ -289,7 +290,7 @@ impl TargetInst for Inst {
                 mask: b,
             }
             | Self::Expand(Expand::Sve2(_), d, a, b)
-            | Self::Offset(_, d, a, b)
+            | Self::Offset(_, d, a, b, _)
             | Self::Float(_, _, d, a, b)
             | Self::FloatCompare(_, _, d, a, b) => {
                 out.extend([input(a), input(b), output(d)]);
@@ -427,7 +428,7 @@ impl TargetInst for Inst {
                     input(v)
                 });
             }
-            Self::RustCall(_, args, dst) => {
+            Self::RustCall(_, args, dst) | Self::HeapCall(_, args, dst) => {
                 out.extend(
                     args.into_iter().enumerate().map(|(reg, arg)| {
                         Operand::reg_fixed_use(arg, PReg::new(reg, RegClass::Int))
@@ -448,7 +449,7 @@ impl TargetInst for Inst {
                 regs
             }
             Self::Libcall(..) => call_clobbers(),
-            Self::RustCall(..) => {
+            Self::RustCall(..) | Self::HeapCall(..) => {
                 let mut regs = call_clobbers();
                 regs.remove(return_reg(Type::I32));
                 regs
@@ -627,6 +628,7 @@ impl Schedulable for Inst {
             | Self::Libcall(..)
             | Self::LibResult(..)
             | Self::RustCall(..)
+            | Self::HeapCall(..)
             | Self::Jump
             | Self::Branch(_)
             | Self::Return(..) => Barrier,

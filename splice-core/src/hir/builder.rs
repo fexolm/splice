@@ -148,6 +148,15 @@ impl KernelBuilder for FunctionBuilder {
     fn constant(&mut self, value: Constant) -> crate::Result<Reg> {
         self.scalar(value.ty(), |dst| Instr::Const(dst, value))
     }
+    fn raw_memory(&mut self, op: super::RawMemory, args: &[Reg]) -> crate::Result<Option<Reg>> {
+        let dst = op.output().map(|ty| self.local(ty)).transpose()?;
+        self.push(Instr::RawMemory {
+            dst,
+            op,
+            args: args.into(),
+        })?;
+        Ok(dst)
+    }
     fn cast(&mut self, src: Reg, to: ScalarType) -> crate::Result<Reg> {
         self.scalar(to, |dst| Instr::Cast { dst, src })
     }

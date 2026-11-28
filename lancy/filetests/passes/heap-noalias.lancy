@@ -1,0 +1,41 @@
+# Each successful heap call starts a fresh allocation. A write to the
+# second one preserves the first write's value.
+fn main() -> i32
+  zero = literal usize 0
+  size = literal usize 8
+  align = literal usize 4
+  a = heap_call alloc zero size align zero
+  b = heap_call alloc zero size align zero
+  x = const 11
+  y = const 22
+  store a x
+  store b y
+  result = load i32 a
+  freed_b = heap_call dealloc b size align zero
+  freed_a = heap_call dealloc a size align zero
+  ret result
+
+@opt check: heap_call alloc
+@opt nextln: heap_call alloc
+@opt not: load
+
+---
+
+# An offset into the same allocation may hit the same address. In this
+# case forwarding the first store's value would be wrong at index zero.
+fn main(index:usize) -> i32
+  zero = literal usize 0
+  size = literal usize 8
+  align = literal usize 4
+  a = heap_call alloc zero size align zero
+  b = offset_wide a index 4
+  x = const 11
+  y = const 22
+  store a x
+  store b y
+  result = load i32 a
+  freed_a = heap_call dealloc a size align zero
+  ret result
+
+@opt check: offset_wide
+@opt check: load i32

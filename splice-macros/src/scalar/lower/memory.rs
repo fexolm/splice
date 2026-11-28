@@ -133,6 +133,20 @@ impl Lower<'_> {
         }
         let hint_for_receiver = self.store_hint(&m.method, m.args.first())?;
         let mut receiver = self.expr_with_hint(&m.receiver, hint_for_receiver)?;
+        if receiver.stage == Stage::Layout {
+            let member = match m.method.to_string().as_str() {
+                "size" if m.args.is_empty() => syn::Index::from(0),
+                "align" if m.args.is_empty() => syn::Index::from(1),
+                _ => return err(m, "method on a runtime Layout is not supported"),
+            };
+            return Ok(Value::new(
+                Stage::Reg(Scalar::Index),
+                emit!((#receiver).#member),
+            ));
+        }
+        if let Stage::Reg(Scalar::RawPtr(pointee)) = receiver.stage {
+            return self.raw_method(m, receiver, pointee);
+        }
         if receiver.stage == Stage::Reg(Scalar::Inferred)
             && let Some(t @ Scalar::Vector(_)) = hint_for_receiver
         {
@@ -398,6 +412,18 @@ impl Lower<'_> {
 
     pub(super) fn cast(&self, cast: &ExprCast) -> Result<Value> {
         let value = self.expr(&cast.expr)?;
+        if matches!(value.stage, Stage::Reg(Scalar::RawPtr(_))) {
+            return match Scalar::from_type(&cast.ty, self.types) {
+                Some(kind @ Scalar::RawPtr(_)) => Ok(Value::new(Stage::Reg(kind), value.code)),
+                Some(Scalar::Index) => {
+                    Ok(self.raw(emit!(Address), &[value.code], Stage::Reg(Scalar::Index)))
+                }
+                _ => err(
+                    cast,
+                    "raw pointers can be cast to usize or a supported raw pointer type",
+                ),
+            };
+        }
         // rustc checked the cast: to a number, or `u8` to `char`.
         let Some(kind) = Scalar::from_type(&cast.ty, self.types)
             .filter(|t| t.is_number() || *t == Scalar::Number(crate::kast::types::Primitive::Char))

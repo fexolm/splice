@@ -27,16 +27,19 @@ pub enum Trap {
     /// A native caller entered Rust with a call shape the entry was not
     /// built for. This is a backend defect, not an error in the kernel.
     Abi = 6,
+    /// The runtime could not record a live kernel value's destructor.
+    Allocation = 7,
 }
 
 impl Trap {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Bounds,
         Self::DivisionByZero,
         Self::DivisionOverflow,
         Self::Overflow,
         Self::RustPanic,
         Self::Abi,
+        Self::Allocation,
     ];
 
     /// The nonzero code native code stores or returns for this trap.
@@ -52,6 +55,7 @@ impl Trap {
             4 => Self::Overflow,
             5 => Self::RustPanic,
             6 => Self::Abi,
+            7 => Self::Allocation,
             _ => return None,
         })
     }
@@ -71,6 +75,7 @@ impl Trap {
             Self::Overflow => "kernel integer arithmetic overflow",
             Self::RustPanic => "Rust import panicked",
             Self::Abi => "native code entered Rust with an unexpected call shape",
+            Self::Allocation => "could not allocate kernel cleanup storage",
         }
     }
 }
@@ -129,8 +134,14 @@ thread_local! {
 /// state after an unwind, so the closure need not be unwind safe.
 #[inline]
 pub fn rust_entry(call: impl FnOnce() -> i32) -> i64 {
+    rust_entry_status(|| i64::from(call() as u32))
+}
+
+/// Run a Rust entry that can return either a value or a trap status.
+#[inline]
+pub fn rust_entry_status(call: impl FnOnce() -> i64) -> i64 {
     match catch_unwind(AssertUnwindSafe(call)) {
-        Ok(word) => i64::from(word as u32),
+        Ok(status) => status,
         Err(payload) => {
             let message = panic_message(payload);
             PANIC_MESSAGE.with(|slot| *slot.borrow_mut() = Some(message));

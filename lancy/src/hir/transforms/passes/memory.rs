@@ -25,12 +25,10 @@ impl Address {
         }
     }
 
-    fn offset(self, base: Value, index: Value, scale: Scale, constant: Option<i32>) -> Self {
+    fn offset(self, base: Value, index: Value, scale: Scale, constant: Option<u64>) -> Self {
         if let Some(n) = constant {
             return Self {
-                displacement: self
-                    .displacement
-                    .wrapping_add_signed(i64::from(n) << scale as u8),
+                displacement: self.displacement.wrapping_add(n << scale as u8),
                 ..self
             };
         }
@@ -117,13 +115,19 @@ impl Location {
 struct AccessRange {
     location: Location,
     in_slice: bool,
+    fresh: bool,
 }
 
 impl AccessRange {
     fn may_overlap(self, other: Self, f: &Function) -> bool {
-        !(self.in_slice
-            && other.in_slice
-            && f.disjoint_buffer_params(self.location.address.base, other.location.address.base))
+        let (a, b) = (self.location.address.base, other.location.address.base);
+        if a != b && (self.fresh && (other.fresh || other.in_slice) || self.in_slice && other.fresh)
+        {
+            // Both accesses must be valid. An allocation result has its own
+            // live storage even when realloc recycled an old numeric address.
+            return false;
+        }
+        !(self.in_slice && other.in_slice && f.disjoint_buffer_params(a, b))
             && self.location.may_overlap(other.location)
     }
 }
@@ -327,13 +331,21 @@ pub(super) fn optimize(
             let result = f.result(inst);
             let Some((location, kind)) = access(f, op, root, address) else {
                 match op {
-                    Op::PtrOffset(base, index, scale) => {
-                        let normalized = address(base).offset(
-                            root(base),
-                            root(index),
-                            scale,
-                            facts.constant(f, root(index)),
-                        );
+                    Op::PtrOffset(base, index, scale) | Op::PtrOffsetWide(base, index, scale) => {
+                        let index = root(index);
+                        let constant = if matches!(op, Op::PtrOffsetWide(..)) {
+                            let inst = facts.defs[index].inst;
+                            if inst == crate::hir::Inst::INVALID {
+                                None
+                            } else if let Op::Literal(crate::hir::Lane::Usize, bits) = *f.op(inst) {
+                                Some(bits as u64)
+                            } else {
+                                None
+                            }
+                        } else {
+                            facts.constant(f, index).map(|n| n as i64 as u64)
+                        };
+                        let normalized = address(base).offset(root(base), index, scale, constant);
                         addresses[result.unwrap()] = Some(normalized);
                     }
                     Op::BoundsCheck(i, n) if root(i) == root(n) => {
@@ -384,6 +396,11 @@ pub(super) fn optimize(
             }
             let range = AccessRange {
                 location,
+                fresh: {
+                    let inst = facts.defs[location.address.base].inst;
+                    inst != crate::hir::Inst::INVALID
+                        && matches!(*f.op(inst), Op::HeapCall(call, _) if call.returns_allocation())
+                },
                 in_slice: bounds.is_some_and(|bounds| {
                     in_slice(
                         f,
