@@ -536,6 +536,80 @@ impl Drop for HeapOwner {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, splice::KernelType)]
+struct HeapPoint {
+    x: f32,
+    y: u8,
+}
+
+#[kernel]
+fn copy_record_with_guard(input: &[HeapPoint], output: &mut [HeapPoint]) -> u8 {
+    // SAFETY: OLD and ALIGN describe a valid layout, and the owner frees
+    // the allocation once. The first store initializes the byte we read.
+    unsafe {
+        let layout = std::alloc::Layout::from_size_align(OLD, ALIGN).unwrap();
+        let p = std::alloc::alloc(layout);
+        if p.is_null() {
+            return 0;
+        }
+        let owner = HeapOwner { ptr: p, size: OLD };
+        *owner.ptr = input[0].y;
+        let point = HeapPoint {
+            x: 0.5,
+            y: *owner.ptr,
+        };
+        output[0] = point;
+        input[1].y
+    }
+}
+
+#[test]
+fn struct_slice_writes_and_heap_cleanup_survive_a_trap() {
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = copy_record_with_guard::ir_with_options(options).unwrap();
+        for code in [
+            copy_record_with_guard::build_with_options::<B>(
+                options,
+                copy_record_with_guard::BuildArgs {},
+            )
+            .unwrap(),
+            B::compile_with_options(&ir, options).unwrap(),
+        ] {
+            let sample = HeapPoint { x: 3.0, y: 17 };
+            let untouched = HeapPoint { x: -1.0, y: 0 };
+            let input = [sample; 2];
+            for (len, expected) in [(1, Err(CallError::Trap(Trap::Bounds))), (2, Ok(17))] {
+                let mut output = [untouched; 2];
+                let (result, events) = recorded(Growth::Move, false, || {
+                    // SAFETY: the kernel owns the allocation and initializes
+                    // it before any read. The slice accesses are checked.
+                    unsafe {
+                        code.call_unchecked(copy_record_with_guard::CallArgs {
+                            input: &input[..len],
+                            output: &mut output,
+                        })
+                    }
+                });
+                assert_eq!(result, expected);
+                assert_eq!(output, [HeapPoint { x: 0.5, y: 17 }, untouched]);
+                assert_eq!(
+                    events,
+                    Events {
+                        allocated: 1,
+                        resized: 0,
+                        freed: 1
+                    }
+                );
+            }
+        }
+    }
+
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
+
 #[kernel]
 fn guard(size: usize, input: &[i32], fault: bool) -> u8 {
     // SAFETY: the layout is positive and valid for ALIGN in the caller.

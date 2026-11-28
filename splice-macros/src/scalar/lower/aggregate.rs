@@ -120,6 +120,7 @@ impl Lower<'_> {
                     #root::frontend::scalar::Word::input(reg, __splice_inputs)
                 }),
                 Stage::Host | Stage::Literal(_) => {
+                    // Unsuffixed literals take the Rust field's type, e.g. `f32`.
                     let value = self.host(value, expr)?;
                     emit!(#root::frontend::scalar::literal_field(__splice_constructor, |owner| &owner.#member, #value))
                 }
@@ -214,6 +215,11 @@ impl Lower<'_> {
         });
         self.debug_names.remove(&name.ident.to_string());
         Ok((name.ident.clone(), constructor))
+    }
+
+    /// The fields of aggregate local `layout`, in construction order.
+    pub(super) fn aggregate_fields(&self, layout: usize) -> Vec<(Member, Scalar)> {
+        self.aggregates.borrow()[layout].fields.clone()
     }
 
     pub(super) fn aggregate_field(
