@@ -11,7 +11,9 @@ splice-kernel = "0.1"
 
 В коде используйте `splice::kernel` и `splice::lancy::Lancy`. Каждый бэкенд — модуль фасада: `splice::lancy`, `splice::cranelift` (feature `cranelift`) и `splice::llvm` (feature `llvm`, там же `LlvmManualSimd` и `to_llvm_ir`). Для других бэкендов включите features `cranelift` или `llvm`, например `splice-kernel = { version = "0.1", features = ["cranelift"] }`. Чтобы отключить Lancy, укажите `default-features = false`. LLVM требует установленную версию, указанную ниже. Для самостоятельного использования Lancy добавьте `lancy = "0.1"`.
 
-Пакеты публикуются вместе: `cargo publish --workspace` сам упорядочивает их по зависимостям (`splice-target`, `lancy`, `splice-core`, `splice-macros`, `splice-jit`, бэкенды, затем `splice-kernel`); `cargo xtask package` проверяет это без публикации.
+Для релиза обновите `workspace.package.version` и версии внутренних зависимостей в `Cargo.toml`, обновите `Cargo.lock` и отправьте тег вида `v0.2.0` на коммите релиза. GitHub Actions публикует крейты в порядке зависимостей. Для проверки упаковки локально используйте `cargo xtask package`.
+
+В репозитории нужен GitHub Actions secret `CARGO_REGISTRY_TOKEN` с правами на публикацию крейтов проекта. При HTTP 429 workflow ждёт до разрешённого времени и продолжает с оставшихся крейтов. Если запуск прервался, повторите тот же запуск в GitHub Actions.
 
 Проект распространяется по выбору пользователя на условиях MIT или Apache-2.0.
 
