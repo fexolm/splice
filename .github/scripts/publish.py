@@ -9,6 +9,7 @@ import sys
 import time
 import tomllib
 from email.utils import parsedate_to_datetime
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -65,43 +66,37 @@ def published(name, version, deadline):
             wait_for_rate_limit(error.headers.get("Retry-After"), deadline)
 
 
-def publish(tag):
-    with Path("Cargo.toml").open("rb") as manifest:
-        version = tomllib.load(manifest)["workspace"]["package"]["version"]
-    if tag != f"v{version}":
-        raise RuntimeError(f"release tag {tag!r} must match workspace version v{version}")
-    if not os.environ.get("CARGO_REGISTRY_TOKEN"):
-        raise RuntimeError("set the CARGO_REGISTRY_TOKEN GitHub Actions secret")
-
+def release_order(version):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version=1"]
     ))
-    packages = []
-    excluded = []
+    packages = {}
     for package in metadata["packages"]:
-        name = package["name"]
         registries = package["publish"]
         if registries is not None and "crates-io" not in registries:
-            excluded.append(name)
-        elif package["version"] != version:
+            continue
+        name = package["name"]
+        if package["version"] != version:
             raise RuntimeError(f"{name}@{package['version']} must use workspace version {version}")
-        else:
-            packages.append(name)
+        packages[name] = package
     if not packages:
         raise RuntimeError("no workspace crates are configured for crates.io")
 
-    deadline = time.monotonic() + 2 * 60 * 60
-    while True:
-        already_published = [name for name in packages if published(name, version, deadline)]
-        for name in already_published:
-            print(f"{name}@{version} is already on crates.io", flush=True)
-        if len(already_published) == len(packages):
-            return 0
+    # Cargo drops dev-dependencies that have a path and no version from its archives.
+    dependencies = {
+        name: [
+            dep["name"] for dep in package["dependencies"]
+            if dep.get("path") is not None and dep["name"] in packages
+            and (dep["kind"] != "dev" or dep["req"] != "*")
+        ]
+        for name, package in packages.items()
+    }
+    return tuple(TopologicalSorter(dependencies).static_order())
 
-        # Let Cargo verify the archives and order the remaining uploads.
-        command = ["cargo", "publish", "--workspace", "--locked", "--registry", "crates-io"]
-        for name in excluded + already_published:
-            command.extend(["--exclude", name])
+
+def publish_crate(name, version, deadline):
+    command = ["cargo", "publish", "--locked", "--registry", "crates-io", "-p", name]
+    while not published(name, version, deadline):
         output = []
         with subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -112,6 +107,11 @@ def publish(tag):
                 output.append(line)
             status = cargo.wait()
         if status == 0:
+            index_deadline = time.monotonic() + 5 * 60
+            while not published(name, version, deadline):
+                if time.monotonic() >= index_deadline:
+                    raise RuntimeError(f"{name}@{version} was uploaded but is not in the index yet")
+                time.sleep(5)
             return 0
 
         log = "".join(output)
@@ -125,9 +125,29 @@ def publish(tag):
         )
         wait_for_rate_limit(" ".join(hint[1].split()) if hint else None, deadline)
 
+    print(f"{name}@{version} is already on crates.io", flush=True)
+    return 0
+
+
+def publish(tag):
+    with Path("Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["workspace"]["package"]["version"]
+    if tag != f"v{version}":
+        raise RuntimeError(f"release tag {tag!r} must match workspace version v{version}")
+    if not os.environ.get("CARGO_REGISTRY_TOKEN"):
+        raise RuntimeError("set the CARGO_REGISTRY_TOKEN GitHub Actions secret")
+
+    # Verify each crate against indexed dependencies to avoid Cargo's temporary workspace registry.
+    deadline = time.monotonic() + 2 * 60 * 60
+    for name in release_order(version):
+        status = publish_crate(name, version, deadline)
+        if status:
+            return status
+    return 0
+
 
 if __name__ == "__main__":
     try:
         sys.exit(publish(sys.argv[1]))
-    except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
+    except (RuntimeError, OSError, CycleError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

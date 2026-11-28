@@ -3,7 +3,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, call, mock_open, patch
 from urllib.error import HTTPError
 
 import publish
@@ -17,17 +17,28 @@ class PublishTests(unittest.TestCase):
         self.enterContext(redirect_stdout(io.StringIO()))
         self.metadata = self.enterContext(patch.object(publish.subprocess, "check_output"))
         self.metadata.return_value = json.dumps({"packages": [
-            {"name": "splice-core", "version": "0.2.0", "publish": None},
-            {"name": "splice-kernel", "version": "0.2.0", "publish": ["crates-io"]},
-            {"name": "xtask", "version": "0.0.0", "publish": []},
+            {
+                "name": "splice-kernel", "version": "0.2.0", "publish": ["crates-io"],
+                "dependencies": [
+                    {"name": "splice-core", "path": "/core", "kind": None, "req": "^0.2.0"},
+                    {"name": "serde", "kind": None, "req": "^1"},
+                ],
+            },
+            {
+                "name": "splice-core", "version": "0.2.0", "publish": None,
+                "dependencies": [
+                    {"name": "splice-kernel", "path": "/kernel", "kind": "dev", "req": "*"},
+                ],
+            },
+            {"name": "xtask", "version": "0.0.0", "publish": [], "dependencies": []},
         ]})
         self.cargo = self.enterContext(patch.object(publish.subprocess, "Popen"))
         self.sleep = self.enterContext(patch.object(publish.time, "sleep"))
 
-    def test_resumes_after_partial_publish_and_rate_limit(self):
+    def test_waits_for_dependencies_and_retries_only_the_rate_limited_crate(self):
         self.cargo.return_value.__enter__.side_effect = [
+            Mock(stdout=["Uploaded splice-core v0.2.0\n"], **{"wait.return_value": 0}),
             Mock(stdout=[
-                "Published splice-core v0.2.0\n",
                 "the remote server responded with an error (status 429 Too Many Requests): "
                 "Please try again after Fri, 18 Jul 2025 20:00:34\n GMT\n",
             ], **{"wait.return_value": 101}),
@@ -35,16 +46,26 @@ class PublishTests(unittest.TestCase):
         ]
         now = datetime(2025, 7, 18, 20, tzinfo=timezone.utc).timestamp()
         with (
-            patch.object(publish, "published", side_effect=[False, False, True, False]),
+            patch.object(publish, "published", side_effect=[False, False, True, False, False, True]),
             patch.object(publish.time, "time", return_value=now),
         ):
             self.assertEqual(publish.publish("v0.2.0"), 0)
-        self.sleep.assert_called_once_with(36)
-        command = ["cargo", "publish", "--workspace", "--locked", "--registry", "crates-io"]
-        self.assertEqual([call.args[0] for call in self.cargo.call_args_list], [
-            command + ["--exclude", "xtask"],
-            command + ["--exclude", "xtask", "--exclude", "splice-core"],
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(36)])
+        command = ["cargo", "publish", "--locked", "--registry", "crates-io", "-p"]
+        self.assertEqual([c.args[0] for c in self.cargo.call_args_list], [
+            command + ["splice-core"],
+            command + ["splice-kernel"],
+            command + ["splice-kernel"],
         ])
+
+    def test_rerun_skips_a_dependency_published_by_the_previous_run(self):
+        cargo = self.cargo.return_value.__enter__.return_value
+        cargo.stdout = []
+        cargo.wait.return_value = 0
+        with patch.object(publish, "published", side_effect=[True, False, True]):
+            self.assertEqual(publish.publish("v0.2.0"), 0)
+        self.cargo.assert_called_once()
+        self.assertEqual(self.cargo.call_args.args[0][-2:], ["-p", "splice-kernel"])
 
     def test_already_published_release_needs_no_upload(self):
         with patch.object(publish, "published", return_value=True):
