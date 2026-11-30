@@ -6,7 +6,7 @@ use crate::lower::trap;
 use cranelift_codegen::ir::{
     InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, Type, Value,
     condcodes::{FloatCC, IntCC},
-    types::{I8X16, I32, I32X4, I64},
+    types::{I8X16, I16, I16X8, I32, I32X4, I64},
 };
 use cranelift_frontend::{FunctionBuilder, Variable};
 use splice_core::Trap;
@@ -176,6 +176,19 @@ pub(super) fn emit(
         Compress => {
             let slot = vars.scratch(b, m);
             compress(b, m, slot, element, &inputs[0], &inputs[1], byte_order)
+        }
+        MaskFromBitmask => mask_from_bitmask(b, m, element, inputs[0][0]),
+        MaskToBitmask => {
+            let (&first, rest) = inputs[0].split_first().expect("at least one SIMD chunk");
+            let mut bits = b.ins().vhigh_bits(I64, first);
+            for (index, &mask) in rest.iter().enumerate() {
+                let part = b.ins().vhigh_bits(I64, mask);
+                let part = b
+                    .ins()
+                    .ishl_imm(part, ((index + 1) * chunk_lanes(element)) as i64);
+                bits = b.ins().bor(bits, part);
+            }
+            vec![bits]
         }
         Count => {
             let mut total = b.ins().iconst(I32, 0);
@@ -350,6 +363,49 @@ fn define(b: &mut FunctionBuilder, vars: &Registers, dst: Option<Reg>, results: 
             b.def_var(v, result);
         }
     }
+}
+
+fn mask_from_bitmask(
+    b: &mut FunctionBuilder,
+    m: Machine,
+    element: ScalarType,
+    bits: Value,
+) -> Vec<Value> {
+    let element = element.index();
+    let ty = chunk_type(element);
+    let lanes = chunk_lanes(element);
+    let lane_bits = element.bits() as usize;
+    let select = lane_constant(b, element, 0, |i| 1 << (i % lane_bits));
+    let zero = lane_constant(b, element, 0, |_| 0);
+    let byte_mask = (ty == I8X16).then(|| lane_constant(b, ScalarType::U16, 0, |_| 0xff));
+    (0..m.chunks())
+        .map(|part| {
+            let bits = if part == 0 {
+                bits
+            } else {
+                b.ins().ushr_imm(bits, (part * lanes) as i64)
+            };
+            let bits = if let Some(byte_mask) = byte_mask {
+                // A byte chunk needs 16 mask bits. Broadcast its low byte to
+                // lanes 0..8 and its high byte to lanes 8..16 by packing them.
+                let word = b.ins().ireduce(I16, bits);
+                let word = b.ins().splat(I16X8, word);
+                let low = b.ins().band(word, byte_mask);
+                let high = b.ins().ushr_imm(word, 8);
+                b.ins().unarrow(low, high)
+            } else {
+                let lane = ty.lane_type();
+                let bits = if lane == I64 {
+                    bits
+                } else {
+                    b.ins().ireduce(lane, bits)
+                };
+                b.ins().splat(ty, bits)
+            };
+            let active = b.ins().band(bits, select);
+            b.ins().icmp(IntCC::NotEqual, active, zero)
+        })
+        .collect()
 }
 
 /// Each CLIF swizzle addresses sixteen bytes. Select the relevant source

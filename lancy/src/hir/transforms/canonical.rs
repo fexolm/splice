@@ -190,7 +190,7 @@ fn is_predicate(f: &Function, defs: &DenseMap<Value, Option<Op>>, v: Value) -> b
     let mut pending = vec![(v, 4)];
     while let Some((v, depth)) = pending.pop() {
         match defs.get(v).copied().flatten() {
-            Some(Op::Simd(Simd::FirstLanes(..))) => {}
+            Some(Op::Simd(Simd::FirstLanes(..) | Simd::MaskFromBitmask(..))) => {}
             Some(Op::Bin(Eq | Ne | Lt | Le | Gt | Ge | Ordered | Unordered, ..)) => {}
             Some(Op::Bin(And | Or | Xor, a, b)) if depth > 0 => {
                 pending.extend([(a, depth - 1), (b, depth - 1)]);

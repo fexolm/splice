@@ -87,6 +87,8 @@ impl Builder {
                 };
                 return Ok(Some(self.first_lanes(e, count)));
             }
+            MaskFromBitmask => Op::Simd(V::MaskFromBitmask(lane(e.index()), vs[0])),
+            MaskToBitmask => Op::Simd(V::MaskToBitmask(vs[0])),
             SimdOp::SplatScalar => Op::Simd(V::Splat(vs[0])),
             Sqrt => Op::Unary(Unary::Sqrt, vs[0]),
             MulAdd => Op::Ternary(Ternary::MulAdd, vs[0], vs[1], vs[2]),

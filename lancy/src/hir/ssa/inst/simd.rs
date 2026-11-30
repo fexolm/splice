@@ -69,6 +69,11 @@ pub enum Simd {
     FirstLanes(Lane, Value),
     /// The number of lanes of an integer vector whose high bit is set, as an `i32`.
     MaskCount(Value),
+    /// Expand a `u64` bitset into an integer vector of all-ones or zero lanes.
+    /// Bit zero selects lane zero. Bits above the lane count are ignored.
+    MaskFromBitmask(Lane, Value),
+    /// Pack the high bit of each integer lane into a `u64`, starting at bit zero.
+    MaskToBitmask(Value),
     /// Write the lanes of `value` whose `mask` lane has the high bit set to
     /// consecutive elements from `base`, lowest lane first, but at most
     /// `limit` of them (an `i32`; zero or less writes none). Nothing past
@@ -117,6 +122,8 @@ impl Simd {
             Self::Reduce(_, v)
             | Self::FirstLanes(_, v)
             | Self::MaskCount(v)
+            | Self::MaskFromBitmask(_, v)
+            | Self::MaskToBitmask(v)
             | Self::AnyTrue(v)
             | Self::AllTrue(v)
             | Self::Widen { value: v, .. }

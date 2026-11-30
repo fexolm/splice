@@ -372,6 +372,7 @@ impl Lower<'_> {
             Output::Mask => Some(Scalar::Mask(own)),
             Output::Bool => Some(Scalar::Bool),
             Output::Int => Some(Scalar::I32),
+            Output::Bitmask => Some(Scalar::Number(Primitive::U64)),
             Output::Element => Some(own.scalar().unwrap_or(Scalar::Inferred)),
             Output::Length => Some(Scalar::Length),
             Output::Unit => None,
@@ -447,6 +448,7 @@ impl Lower<'_> {
             Param::Indices => self.operand(arg, Scalar::Vector(own.index())),
             Param::Offset => self.operand(arg, Scalar::Index),
             Param::Int => self.operand(arg, Scalar::I32),
+            Param::Bitmask => self.operand(arg, Scalar::Number(Primitive::U64)),
             Param::Element => {
                 let value = self.expr(arg)?;
                 if matches!(value.stage, Stage::Reg(_) | Stage::Word(_)) {

@@ -497,6 +497,20 @@ fn simd_type(
             }
             Type::I32
         }
+        MaskFromBitmask(l, bits) => {
+            expect(bits, Type::U64)?;
+            if l.float() {
+                return Err(invalid(Type::Vector(l)));
+            }
+            Type::Vector(l)
+        }
+        MaskToBitmask(x) => {
+            let l = vector(x)?;
+            if l.float() {
+                return Err(invalid(Type::Vector(l)));
+            }
+            Type::U64
+        }
         FirstLanes(l, count) => {
             expect(count, Type::I32)?;
             if l.float() {

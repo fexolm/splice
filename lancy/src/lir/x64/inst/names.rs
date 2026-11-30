@@ -102,6 +102,8 @@ impl Named for Inst {
             Self::MaskImmediate(_, bits) => format!("mask.imm {bits:#x}"),
             Self::MaskPrefix(..) => "mask.prefix".into(),
             Self::MaskCount(..) => "mask.count".into(),
+            Self::MaskFromBitmask(..) => "mask.from_bitmask".into(),
+            Self::MaskToBitmask(..) => "mask.to_bitmask".into(),
             Self::CompactStore { .. } => "compress.store".into(),
             Self::CompactLookup(expand, ..) => {
                 format!("{}.lookup", which(expand, "expand", "compress"))

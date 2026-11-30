@@ -15,8 +15,11 @@ static DOUBLE: crate::hir::RustFunction = crate::hir::RustFunction {
 
 /// The listing of `text` compiled for `profile`.
 fn listing(text: &str, profile: Profile) -> String {
+    target_listing(text, Target::from_profile(profile).unwrap())
+}
+
+fn target_listing(text: &str, target: Target) -> String {
     let f = crate::hir::text::parse(text, &[&DOUBLE]).unwrap();
-    let target = Target::from_profile(profile).unwrap();
     let code =
         crate::lir::x64::emit::emit(&target, f.verified_module().unwrap(), false, &mut |_| {})
             .unwrap_or_else(|e| panic!("{e:?}"));
@@ -300,6 +303,103 @@ fn packed_signed_qword_casts_have_no_avx2_call_or_stack_roundtrip() {
                     "{profile:?} {from}:\n{}",
                     code()
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_bitmasks_use_native_instructions_without_calls() {
+    let fixture = include_str!("../../../../filetests/passes/packed-bitmasks.lancy");
+    let fixture = fixture.replace("\r\n", "\n");
+    let cases: Vec<_> = fixture
+        .split("\n---\n")
+        .map(|case| {
+            case.lines()
+                .filter(|line| !line.starts_with('@'))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    let [store, signs, comparison, byte_import, any, word_signs] = cases.as_slice() else {
+        panic!("expected six mask fixtures");
+    };
+
+    for (text, instruction) in [
+        (store, "kmovb"),
+        (signs, "kmovb"),
+        (comparison, "kmovq"),
+        (byte_import, "kmovq"),
+        (any, "kmovb"),
+        (word_signs, "kmovd"),
+    ] {
+        let code = listing(text, Profile::Avx512);
+        assert!(code.contains(instruction), "{code}");
+        if text == store {
+            assert!(code.contains("{k"), "{code}");
+        }
+        assert!(!code.contains(" call "), "{code}");
+        assert!(!code.contains("pextr"), "{code}");
+    }
+
+    let target = Target::x86_64(
+        splice_target::X86Features {
+            avx512f: true,
+            ..splice_target::X86Features::V3
+        },
+        64,
+    )
+    .unwrap();
+    let code = target_listing(any, target);
+    assert!(code.contains("kmovw"), "{code}");
+    assert!(!code.contains("kmovb"), "{code}");
+    if target.check_execution().is_ok() {
+        let f = crate::hir::text::parse(any, &[]).unwrap();
+        let kernel = crate::Kernel::compile(&f, &crate::CompileOptions::new(target)).unwrap();
+        for (bits, expected) in [(0, 23), (1, 17), (0x100, 23), (0x101, 17)] {
+            let mut result = [0];
+            kernel.call_packed(&[bits], &mut result).unwrap();
+            assert_eq!(result, [expected]);
+        }
+    }
+
+    let avx2 = Target::x86_64(
+        splice_target::X86Features {
+            bmi2: false,
+            ..splice_target::X86Features::V3
+        },
+        32,
+    )
+    .unwrap();
+    let sse2 = Target::from_profile(Profile::Sse).unwrap();
+    for target in [sse2, avx2] {
+        for (lane, movemask) in [
+            ("u8", "pmovmskb"),
+            ("u16", "pmovmskb"),
+            ("u32", "movmskps"),
+            ("u64", "movmskpd"),
+        ] {
+            let import = format!(
+                "fn main(bits:u64) -> vec.{lane}\n  result = maskfrombitmask {lane} bits\n  ret result\n"
+            );
+            let code = target_listing(&import, target);
+            assert!(!code.contains("pdep"), "{code}");
+            if target == sse2 {
+                assert!(!code.contains("pshufb"), "{code}");
+                assert!(!code.contains("pcmpeqq"), "{code}");
+            } else {
+                assert!(code.contains(" vmovd "), "{code}");
+            }
+            assert!(!code.contains(" call "), "{code}");
+            let export = format!(
+                "fn main(lanes:vec.{lane}) -> u64\n  result = masktobitmask lanes\n  ret result\n"
+            );
+            let code = target_listing(&export, target);
+            assert!(!code.contains("pext"), "{code}");
+            assert!(code.contains(movemask), "{code}");
+            assert!(!code.contains(" call "), "{code}");
+            if lane == "u16" {
+                assert!(code.contains("packsswb"), "{code}");
             }
         }
     }

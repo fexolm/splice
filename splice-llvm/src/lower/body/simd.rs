@@ -345,6 +345,19 @@ impl<'ctx> Body<'_, 'ctx> {
                 let count = ir.build_and(arg(1)?, mask, "")?;
                 ir.build_right_shift(arg(0)?, count, false, "")?.into()
             }
+            MaskFromBitmask => {
+                let mask = self.ctx.bool_type().vec_type(self.lanes(e));
+                let bits = ir.build_int_cast_sign_flag(
+                    self.load(args[0])?,
+                    self.mask_word_type(mask),
+                    false,
+                    "",
+                )?;
+                ir.build_bit_cast(bits, mask, "")?
+            }
+            MaskToBitmask => ir
+                .build_int_cast_sign_flag(self.mask_bits(arg(0)?)?, self.ctx.i64_type(), false, "")?
+                .into(),
             Count => self.mask_count(arg(0)?)?.into(),
             Sqrt | MulAdd | ReduceSum => {
                 let x = arg(0)?;
@@ -663,15 +676,18 @@ impl<'ctx> Body<'_, 'ctx> {
         }
     }
 
-    /// A mask as an integer with bit `i` for lane `i` (x64 is little endian).
+    fn mask_word_type(&self, mask: VectorType<'ctx>) -> IntType<'ctx> {
+        self.ctx
+            .custom_width_int_type(mask.get_size().try_into().unwrap())
+            .unwrap()
+    }
+
+    /// A mask as an integer with bit `i` for lane `i` on the little-endian
+    /// x86-64 and AArch64 target layouts.
     fn mask_bits(&self, mask: VectorValue<'ctx>) -> Built<IntValue<'ctx>> {
-        let word = self
-            .ctx
-            .custom_width_int_type(mask.get_type().get_size().try_into().unwrap())
-            .unwrap();
         Ok(self
             .builder
-            .build_bit_cast(mask, word, "mask.bits")?
+            .build_bit_cast(mask, self.mask_word_type(mask.get_type()), "mask.bits")?
             .into_int_value())
     }
 

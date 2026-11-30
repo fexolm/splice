@@ -26,6 +26,18 @@ pub(crate) fn operation(
         Op::Simd(Simd::MaskCount(x)) => {
             (Action::MaskCount, ty(x), Type::I32, [Some(x), None, None])
         }
+        Op::Simd(Simd::MaskFromBitmask(l, bits)) => (
+            Action::MaskFromBitmask,
+            Type::U64,
+            Type::Vector(l),
+            [Some(bits), None, None],
+        ),
+        Op::Simd(Simd::MaskToBitmask(x)) => (
+            Action::MaskToBitmask,
+            ty(x),
+            Type::U64,
+            [Some(x), None, None],
+        ),
         Op::Simd(Simd::FirstLanes(l, n)) => (
             Action::FirstLanes,
             ty(n),

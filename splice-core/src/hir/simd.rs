@@ -85,6 +85,8 @@ pub enum SimdOp {
     MaskOr,
     MaskXor,
     MaskNot,
+    MaskFromBitmask,
+    MaskToBitmask,
     Any,
     All,
     Select,
@@ -115,6 +117,8 @@ pub enum Slot {
     Element,
     /// A vector of the given element.
     Converted(ScalarType),
+    /// A packed SIMD mask: scalar `u64`.
+    Bitmask,
 }
 
 impl Slot {
@@ -128,6 +132,7 @@ impl Slot {
             Self::Bool => ValueType::Scalar(ScalarType::Bool),
             Self::Element => ValueType::Scalar(element),
             Self::Converted(to) => ValueType::Vector(to),
+            Self::Bitmask => ValueType::Scalar(ScalarType::U64),
         }
     }
 }
@@ -322,6 +327,8 @@ impl SimdOp {
             MaskOr => ("mask_or", &[Mask, Mask], Some(Mask), E::Any),
             MaskXor => ("mask_xor", &[Mask, Mask], Some(Mask), E::Any),
             MaskNot => ("mask_not", &[Mask], Some(Mask), E::Any),
+            MaskFromBitmask => ("mask_from_bitmask", &[Bitmask], Some(Mask), E::Any),
+            MaskToBitmask => ("mask_to_bitmask", &[Mask], Some(Bitmask), E::Any),
             Any => ("any", &[Mask], Some(Bool), E::Any),
             All => ("all", &[Mask], Some(Bool), E::Any),
             Select => ("select", &[Mask, Vector, Vector], Some(Vector), E::Any),
