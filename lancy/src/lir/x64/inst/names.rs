@@ -66,6 +66,7 @@ impl Named for Inst {
             Self::Imm(_, n) => format!("imm {n}"),
             Self::Copy(..) => "copy".into(),
             Self::Alu(op, t, _, _, arg) => format!("alu.{}.{}{}", int(t), op.name(), rhs(arg)),
+            Self::Checked(op, t, _, _, arg) => format!("{}.{}{}", op.name(), int(t), rhs(arg)),
             Self::Shift {
                 op, int: t, count, ..
             } => format!("{}.{}{}", op.name(), int(t), rhs(count)),

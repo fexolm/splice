@@ -34,7 +34,7 @@ error: declare the column table after other buffers
 38 | fn table_before_buffer(#[columns(4)] cols: &[BufferArg<'_>], xs: &[i32]) -> i32 {
    |                                                              ^^^^^^^^^^
 
-error: expected columns: &[BufferArg<'_>]
+error: expected columns: &[BufferArg<'_>] or &mut [BufferArg<'_>]
   --> tests/ui/signatures.rs:43:15
    |
 43 | fn table_type(#[columns(4)] cols: &[i32]) -> i32 {

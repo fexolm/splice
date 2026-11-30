@@ -796,14 +796,43 @@ impl Drop for ExpansionGuard {
         });
     }
 }
+/// Check that a table's entries can be bound as columns.
+#[doc(hidden)]
+pub fn check_column_layout(kinds: &[crate::BufferKind], writable: bool) -> crate::Result<()> {
+    for (slot, kind) in kinds.iter().enumerate() {
+        if !writable && kind.writable() {
+            return Err(crate::BuildError::staging(
+                "a shared column table cannot contain writable columns",
+            ));
+        }
+        if kind.context_signature().is_some() {
+            return Err(crate::BuildError::staging(format!(
+                "column {slot} cannot be a Rust context"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a read-only column against the layout supplied at specialization.
 #[doc(hidden)]
 pub fn column(
-    (kinds, slices): (&[crate::BufferKind], &[crate::hir::Slice]),
+    table: (&[crate::BufferKind], &[crate::hir::Slice]),
     slot: usize,
     element: crate::hir::ScalarType,
 ) -> crate::Result<crate::hir::Slice> {
-    column_kind(kinds, slot, element)?;
+    column_with_access(table, slot, element, false)
+}
+
+/// Resolve a typed column, requiring writable access when requested.
+#[doc(hidden)]
+pub fn column_with_access(
+    (kinds, slices): (&[crate::BufferKind], &[crate::hir::Slice]),
+    slot: usize,
+    element: crate::hir::ScalarType,
+    writable: bool,
+) -> crate::Result<crate::hir::Slice> {
+    column_kind_with_access(kinds, slot, element, writable)?;
     slices
         .get(slot)
         .copied()
@@ -816,16 +845,32 @@ pub fn column_kind(
     slot: usize,
     element: crate::hir::ScalarType,
 ) -> crate::Result<()> {
-    match kinds.get(slot) {
-        Some(kind) if kind.context_signature().is_none() && kind.scalar() == Some(element) => {
-            Ok(())
-        }
-        Some(_) => Err(crate::BuildError::staging(format!(
+    column_kind_with_access(kinds, slot, element, false)
+}
+
+/// Check a column's element type and the requested access.
+#[doc(hidden)]
+pub fn column_kind_with_access(
+    kinds: &[crate::BufferKind],
+    slot: usize,
+    element: crate::hir::ScalarType,
+    writable: bool,
+) -> crate::Result<()> {
+    let kind = kinds
+        .get(slot)
+        .ok_or_else(|| crate::BuildError::staging(format!("unknown column {slot}")))?;
+    if kind.context_signature().is_some() || kind.scalar() != Some(element) {
+        return Err(crate::BuildError::staging(format!(
             "column {slot} expects {} elements",
             element.name()
-        ))),
-        None => Err(crate::BuildError::staging(format!("unknown column {slot}"))),
+        )));
     }
+    if writable && !kind.writable() {
+        return Err(crate::BuildError::staging(format!(
+            "column {slot} is read-only"
+        )));
+    }
+    Ok(())
 }
 
 // Expand only the selected expression. The other branch may use the calling

@@ -13,6 +13,7 @@ pub(crate) use host::overflow_prologue;
 mod memory;
 mod record;
 pub(crate) mod simd;
+pub(crate) mod simd_array;
 mod source;
 mod word;
 pub(crate) use simd::Elem;
@@ -134,8 +135,11 @@ pub(super) enum Binding {
     Context,
     Word(Scalar),
     Host(usize), // Region in which the Rust binding was introduced.
-    Columns,
+    Columns {
+        writable: bool,
+    },
     Reg(Scalar, bool),
+    SimdArray(Scalar, bool),
     Buffer(BufferType),
     Layout,
     /// A struct value (a `frontend::record::Record`), mutable or not: a
@@ -251,6 +255,14 @@ fn literal_stage(suffix: &str, float: bool, hint: Option<Scalar>) -> Stage {
 
 fn err<T>(at: impl ToTokens, msg: &str) -> Result<T> {
     Err(Error::new_spanned(at, msg))
+}
+
+fn ungroup(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren(x) => ungroup(&x.expr),
+        Expr::Group(x) => ungroup(&x.expr),
+        e => e,
+    }
 }
 
 fn checked_operator(op: &str) -> Option<&'static str> {
@@ -684,10 +696,11 @@ impl Lower<'_> {
                     let constant = Self::constant_name(&ident);
                     emit!(#root::debug::Value::Constant(#constant))
                 }
-                Binding::Columns
+                Binding::Columns { .. }
                 | Binding::Context
                 | Binding::Layout
                 | Binding::Aggregate(_)
+                | Binding::SimdArray(..)
                 | Binding::Record(_) => return None,
             };
             Some(emit!(#root::debug::Variable { name: #name, value: #value }))
@@ -760,6 +773,9 @@ impl Lower<'_> {
         };
         if init.diverge.is_some() || !local.attrs.is_empty() {
             return err(local, "expected a kernel let binding");
+        }
+        if let Some(array) = self.simd_array_local(local, &init.expr)? {
+            return Ok(array);
         }
         if let Some(literal) = aggregate::Literal::of(self, local, &init.expr) {
             return self.aggregate_local(&local.pat, &literal);
@@ -952,15 +968,25 @@ impl Lower<'_> {
         {
             return Ok(value);
         }
+        if let Expr::Index(index) = e
+            && let Some(value) = self.simd_array_read(index)?
+        {
+            return Ok(value);
+        }
+        if let Expr::Path(path) = e
+            && matches!(self.binding(path), Some(Binding::SimdArray(..)))
+        {
+            return err(path, "use a build-time index to access a local SIMD array");
+        }
         if self.body.known(e)
             && let Some(value) = self.known_value(e, hint)?
         {
             return Ok(value);
         }
         match e {
-            Expr::Path(p) if matches!(self.binding(p), Some(Binding::Columns)) => err(
+            Expr::Path(p) if matches!(self.binding(p), Some(Binding::Columns { .. })) => err(
                 p,
-                "use columns[comptime_index].as_slice::<T>() to bind a typed column",
+                "bind a typed column through a build-time index and as_slice::<T>() or as_mut_slice::<T>()",
             ),
             Expr::Path(p) => Ok(self.path(p)),
             Expr::Paren(x) => self.expr_with_hint(&x.expr, hint),
@@ -1090,6 +1116,11 @@ impl Lower<'_> {
                 return Ok(Value::unit(emit!({ #operands #store })));
             }
         }
+        if let Expr::Index(index) = ungroup(left)
+            && let Some(value) = self.simd_array_write(index, right, op.map(|(op, _)| op))?
+        {
+            return Ok(value);
+        }
         if let Expr::Index(index) = left {
             if self.body.known(expr) {
                 return Ok(Value::new(Stage::Host, self.host_code(expr)?));
@@ -1116,15 +1147,7 @@ impl Lower<'_> {
 
         let code = if let Some((op, _)) = op {
             if matches!(t, Scalar::Vector(_) | Scalar::Mask(_)) {
-                // `x op= y` stages the declared `op_assign` intrinsic.
-                let method = match op {
-                    "And" => "bitand_assign".to_string(),
-                    "Or" => "bitor_assign".to_string(),
-                    "Xor" => "bitxor_assign".to_string(),
-                    op => format!("{}_assign", op.to_lowercase()),
-                };
-                self.simd_operator(t, &method, vec![emit!(#left), rhs], left)?
-                    .code
+                self.simd_compound(t, op, emit!(#left), rhs, left)?
             } else {
                 self.operator_bin(op, emit!(#left), rhs)
             }

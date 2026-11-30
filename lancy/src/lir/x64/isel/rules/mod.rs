@@ -155,6 +155,7 @@ impl Rules<'_> {
                 }
             }
             Op::BoundsCheck(index, length) => self.bounds_check(index, length),
+            Op::Checked(op, a, b) => self.checked(op, a, b),
             Op::TrapIf(cond, trap) => Inst::TrapIf(self.input(cond), trap),
             Op::Trap(trap) => Inst::Trap(trap),
             Op::PtrOffset(base, index, scale) => self.pointer_offset(base, index, scale)?,

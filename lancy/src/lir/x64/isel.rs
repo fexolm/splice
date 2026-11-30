@@ -14,7 +14,7 @@ use crate::{
     },
     module::FunctionId,
 };
-use regalloc2::{PRegSet, RegClass};
+use regalloc2::{Function as _, PRegSet, RegClass};
 
 pub(super) fn select(
     machine: Machine,
@@ -87,6 +87,20 @@ pub(super) fn select(
             body.push(op)?;
         }
         edges.finish(&mut body, b, reg, || Inst::Jump)?;
+    }
+    // The register allocator has one class for all aliases of SIMD registers.
+    // An instruction that requires a low register keeps the whole function
+    // on that palette. Evaluate the actual LIR operands, including temps,
+    // without re-running selection or constraining scalar-only instructions.
+    if machine.register_bytes == 64 && !machine.upper_volatile().is_empty(RegClass::Vector) {
+        let upper = body.insts().iter().enumerate().all(|(index, inst)| {
+            inst.supports_upper_vectors(machine.cpu, body.details())
+                || body
+                    .inst_operands(regalloc2::Inst::new(index))
+                    .iter()
+                    .all(|operand| operand.vreg().class() != RegClass::Vector)
+        });
+        body.machine_mut().upper_vectors = upper;
     }
     Ok(body)
 }

@@ -135,15 +135,18 @@ fn splat_element(expr: &Expr) -> Option<Elem> {
         _ => None,
     }
 }
-pub(super) fn vector_type(t: &Type, types: &[&Ident]) -> Option<Scalar> {
+pub(super) fn vector_type_segment(t: &Type) -> Option<&syn::PathSegment> {
     let Type::Path(p) = t else { return None };
-    let s = p.path.segments.last()?;
-    if s.ident == "Lane" {
-        Some(Scalar::Vector(generic(s, types)?))
-    } else if s.ident == "Mask" {
-        Some(Scalar::Mask(generic(s, types)?))
+    let segment = p.path.segments.last()?;
+    (segment.ident == "Lane" || segment.ident == "Mask").then_some(segment)
+}
+pub(super) fn vector_type(t: &Type, types: &[&Ident]) -> Option<Scalar> {
+    let segment = vector_type_segment(t)?;
+    let element = generic(segment, types)?;
+    if segment.ident == "Lane" {
+        Some(Scalar::Vector(element))
     } else {
-        None
+        Some(Scalar::Mask(element))
     }
 }
 /// Resolve Type::method and <Type>::method. Rust checks the nominal owner
@@ -666,6 +669,26 @@ impl Lower<'_> {
             })
             .map_or(stage, Stage::Reg);
         Ok(Some(Value::new(stage, code)))
+    }
+
+    /// A compound SIMD operator stages its declared assignment intrinsic.
+    pub(super) fn simd_compound(
+        &self,
+        kind: Scalar,
+        op: &str,
+        place: TokenStream,
+        rhs: TokenStream,
+        at: impl ToTokens,
+    ) -> Result<TokenStream> {
+        let method = match op {
+            "And" => "bitand_assign".to_owned(),
+            "Or" => "bitor_assign".to_owned(),
+            "Xor" => "bitxor_assign".to_owned(),
+            op => format!("{}_assign", op.to_lowercase()),
+        };
+        Ok(self
+            .simd_operator(kind, &method, vec![place, rhs], at)?
+            .code)
     }
 
     pub(super) fn simd_operator(

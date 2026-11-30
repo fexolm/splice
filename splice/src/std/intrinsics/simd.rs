@@ -40,11 +40,18 @@ lane_cast_pair!(i32, u32);
 lane_cast_pair!(i32, f32);
 lane_cast_pair!(u32, f32);
 lane_cast_pair!(i64, f64);
+impl LaneCast<u16> for u8 {}
 lane_cast_pair!(u16, i32);
 lane_cast_pair!(u16, u32);
 lane_cast_pair!(i32, i64);
 lane_cast_pair!(u32, i64);
 lane_cast_pair!(f32, f64);
+impl LaneCast<u8> for u16 {}
+
+/// Lane elements supported by [`Lane::compress`].
+pub trait LaneCompress: LaneElement {}
+impl LaneCompress for i32 {}
+impl LaneCompress for i64 {}
 
 /// One native-width block of elements, a kernel value: the build target
 /// decides the number of lanes. Use `element_width()` to advance a slice cursor.
@@ -206,18 +213,21 @@ impl<T: LaneElement> Lane<T> {
     }
     intrinsic! {
         /// Convert the low half of the lanes to `U` of twice the size.
+        /// Signed integers are sign-extended and unsigned integers are zero-extended.
         pub fn widen_low<U: LaneElement>(self) -> Lane<U>
         where
             T: LaneCast<U>
     }
     intrinsic! {
         /// Convert the high half of the lanes to `U` of twice the size.
+        /// Signed integers are sign-extended and unsigned integers are zero-extended.
         pub fn widen_high<U: LaneElement>(self) -> Lane<U>
         where
             T: LaneCast<U>
     }
     intrinsic! {
         /// Convert the lanes of `self`, then of `high`, to `U` of half the size.
+        /// Integer lanes keep only their low bits.
         pub fn narrow<U: LaneElement>(self, high: Self) -> Lane<U>
         where
             T: LaneCast<U>
@@ -266,6 +276,13 @@ impl Lane<u32> {
     }
 }
 
+impl<T: LaneCompress> Lane<T> {
+    intrinsic! {
+        /// The active lanes in order, zero in the remaining lanes.
+        pub fn compress(self, mask: Mask<T>) -> Self
+    }
+}
+
 impl Lane<i32> {
     intrinsic! {
         /// Write every lane to consecutive elements starting at `dst`.
@@ -290,10 +307,6 @@ impl Lane<i32> {
     intrinsic! {
         /// Elements from `offset` until `src[offset..]` is vector-aligned.
         pub fn alignment_prefix(src: &[i32], offset: usize) -> usize
-    }
-    intrinsic! {
-        /// The active lanes in order, zero in the remaining lanes.
-        pub fn compress(self, mask: Mask<i32>) -> Self
     }
     intrinsic! {
         /// The lanes in order into the active lanes, `fallback` in the others.

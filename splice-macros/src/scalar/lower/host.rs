@@ -46,9 +46,10 @@ impl<'ast, 'a: 'ast> Visit<'ast> for HostCheck<'a> {
                 Some(
                     Binding::Aggregate(_)
                     | Binding::Reg(..)
+                    | Binding::SimdArray(..)
                     | Binding::Word(_)
                     | Binding::Buffer(_)
-                    | Binding::Columns
+                    | Binding::Columns { .. }
                     | Binding::Context,
                 ) => {
                     self.error = Some(Error::new_spanned(

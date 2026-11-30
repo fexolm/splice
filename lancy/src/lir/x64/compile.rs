@@ -126,6 +126,9 @@ fn written_regs(f: &lir::Function<Inst>, allocation: &Output) -> (PRegSet, PRegS
     // the internal ABI and cannot hold a caller value across a call.
     let machine = f.machine();
     let regs = &Inst::machine_env(machine).preferred_regs_by_class;
-    written.intersect_from(regs[0] | regs[1] | regs[2] | machine.abi.saved);
+    // Even a function using the lower palette can call code that writes the
+    // upper registers. Keep those transitive clobbers for its caller.
+    written
+        .intersect_from(regs[0] | regs[1] | regs[2] | machine.abi.saved | machine.upper_volatile());
     (written, defined)
 }

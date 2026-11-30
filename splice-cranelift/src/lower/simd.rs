@@ -175,7 +175,7 @@ pub(super) fn emit(
         }
         Compress => {
             let slot = vars.scratch(b, m);
-            compress_words(b, m, slot, &inputs[0], &inputs[1], byte_order)
+            compress(b, m, slot, element, &inputs[0], &inputs[1], byte_order)
         }
         Count => {
             let mut total = b.ins().iconst(I32, 0);
@@ -403,22 +403,26 @@ fn shuffle_bytes(b: &mut FunctionBuilder, m: Machine, bytes: Value, selector: Va
     b.ins().swizzle(bytes, selector)
 }
 
-// One pshufb control vector per four-bit comparison mask. The immutable
+// One pshufb control vector per comparison mask. The immutable
 // table has process lifetime, including after the JIT builder has been dropped.
-static COMPACT_BYTES: [[u8; 16]; 16] = shuffle_controls(false);
-static EXPAND_BYTES: [[u8; 16]; 16] = shuffle_controls(true);
+static COMPACT_I32: [[u8; CHUNK_BYTES]; 16] = shuffle_controls(4, false);
+static COMPACT_I64: [[u8; CHUNK_BYTES]; 4] = shuffle_controls(8, false);
+static EXPAND_BYTES: [[u8; CHUNK_BYTES]; 16] = shuffle_controls(4, true);
 
-const fn shuffle_controls(expand: bool) -> [[u8; 16]; 16] {
-    let mut table = [[0x80; 16]; 16];
+const fn shuffle_controls<const MASKS: usize>(
+    element_bytes: usize,
+    expand: bool,
+) -> [[u8; CHUNK_BYTES]; MASKS] {
+    let mut table = [[0x80; CHUNK_BYTES]; MASKS];
     let mut mask = 0;
-    while mask < 16 {
+    while mask < MASKS {
         let mut lane = 0;
         let mut out = 0;
-        while lane < 4 {
+        while lane < CHUNK_BYTES / element_bytes {
             if mask & (1 << lane) != 0 {
                 let mut byte = 0;
-                while byte < 4 {
-                    let input = lane * 4 + byte;
+                while byte < element_bytes {
+                    let input = lane * element_bytes + byte;
                     if expand {
                         table[mask][input] = out as u8;
                     } else {
@@ -467,19 +471,26 @@ fn expand_words(
         .collect()
 }
 
-fn compress_words(
+fn compress(
     b: &mut FunctionBuilder,
     m: Machine,
     slot: StackSlot,
+    element: ScalarType,
     parts: &[Value],
     masks: &[Value],
     order: MemFlags,
 ) -> Vec<Value> {
-    let zero = constant(b, I32X4, &[0; 16]);
+    let ty = chunk_type(element);
+    let zero = constant(b, ty, &[0; CHUNK_BYTES]);
     for i in 0..parts.len() {
-        b.ins().stack_store(zero, slot, (16 * i) as i32);
+        b.ins().stack_store(zero, slot, (CHUNK_BYTES * i) as i32);
     }
-    let table = b.ins().iconst(I64, COMPACT_BYTES.as_ptr() as usize as i64);
+    let table = match element {
+        ScalarType::I32 => COMPACT_I32.as_ptr(),
+        ScalarType::I64 => COMPACT_I64.as_ptr(),
+        _ => unreachable!("verified compress element"),
+    };
+    let table = b.ins().iconst(I64, table as usize as i64);
     let mut dest = b.ins().stack_addr(I64, slot, 0);
     for (&data, &mask) in parts.iter().zip(masks) {
         let bits = b.ins().vhigh_bits(I64, mask);
@@ -488,14 +499,15 @@ fn compress_words(
         let control = b.ins().load(I8X16, MemFlags::new(), ptr, 0);
         let bytes = b.ins().bitcast(I8X16, order, data);
         let compact = shuffle_bytes(b, m, bytes, control);
-        // At most four words per previous chunk precede this 16-byte store.
+        // The full-chunk store fits because the preceding chunks contribute
+        // no more active bytes than their total width.
         b.ins().store(MemFlags::new(), compact, dest, 0);
         let count = b.ins().popcnt(bits);
-        let length = b.ins().ishl_imm(count, 2);
+        let length = b.ins().ishl_imm(count, i64::from(element.bytes().ilog2()));
         dest = b.ins().iadd(dest, length);
     }
     (0..parts.len())
-        .map(|i| b.ins().stack_load(I32X4, slot, (16 * i) as i32))
+        .map(|i| b.ins().stack_load(ty, slot, (CHUNK_BYTES * i) as i32))
         .collect()
 }
 

@@ -20,4 +20,6 @@ mod packed_fp;
 #[cfg(target_arch = "x86_64")]
 mod packed_integer;
 #[cfg(target_arch = "x86_64")]
+mod upper_vectors;
+#[cfg(target_arch = "x86_64")]
 mod vector_patterns;
