@@ -137,6 +137,7 @@ impl Builder {
                 };
                 Op::Simd(V::Shuffle(vs[0], vs[1], indices))
             }
+            ShrVar => Op::Bin(Binary::Shr, vs[0], vs[1]),
             Shr(n) | RotateLeft(n) => {
                 let shift = self.splat_bits(lane(e), (n & 31).into());
                 let op = if matches!(inst.op, Shr(_)) {
@@ -511,8 +512,8 @@ impl Builder {
                 indices: None,
             },
             // Lancy's gather takes signed indices: rebase narrow unsigned
-            // offsets around half their range. `u32` offsets above
-            // `i32::MAX` are outside every slice and trap before the access.
+            // offsets around half their range. Unsigned indices above
+            // `i32::MAX` are outside every Lancy slice and trap before access.
             Address::Indices(indices) => {
                 let index = e.index();
                 let signed = lane(ScalarType::integer(index.bits(), true));

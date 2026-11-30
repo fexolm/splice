@@ -188,6 +188,9 @@ pub struct BufferArg<'a> {
     data: NonNull<u8>,
     len: usize,
     kind: BufferKind,
+    /// Only `write` proves the slice is a scalar Rust slice. A record may
+    /// describe a scalar layout without having the scalar's Rust type.
+    scalar_write: bool,
     /// The borrow the argument was made from: shared for read-only slices,
     /// exclusive for writable slices and contexts.
     borrow: PhantomData<&'a mut [u8]>,
@@ -241,6 +244,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(slice).cast(),
             len: slice.len(),
             kind: BufferKind::new(T::TYPE, false),
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -259,6 +263,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(slice).cast(),
             len,
             kind: BufferKind::new(T::TYPE, true),
+            scalar_write: true,
             borrow: PhantomData,
         }
     }
@@ -270,6 +275,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(slices).cast(),
             len: slices.len(),
             kind: BufferKind::slices(const { &BufferKind::new(T::TYPE, false) }),
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -281,6 +287,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(slice).cast(),
             len: slice.len(),
             kind: const { BufferKind::data_of::<T>(false) },
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -292,6 +299,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(slice).cast(),
             len,
             kind: const { BufferKind::data_of::<T>(true) },
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -302,6 +310,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(texts).cast(),
             len: texts.len(),
             kind: BufferKind::slices(&BufferKind::STR),
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -313,6 +322,7 @@ impl<'a> BufferArg<'a> {
             data: NonNull::from(context).cast(),
             len: 0,
             kind,
+            scalar_write: false,
             borrow: PhantomData,
         }
     }
@@ -329,6 +339,21 @@ impl BufferArg<'_> {
             },
             ..*self
         })
+    }
+
+    /// Reborrow a column. A writable scalar column must come from `write`,
+    /// because the equivalent Rust function obtains a typed mutable slice.
+    /// A Rust context cannot appear in a column table.
+    #[doc(hidden)]
+    pub fn reborrow_column(&mut self) -> Option<BufferArg<'_>> {
+        let kind = BufferKind {
+            writable: self.kind.writable && (self.scalar_write || self.kind.scalar().is_none()),
+            ..self.kind
+        };
+        self.kind
+            .context
+            .is_none()
+            .then_some(BufferArg { kind, ..*self })
     }
 
     pub fn kind(&self) -> BufferKind {
@@ -361,6 +386,25 @@ impl BufferArg<'_> {
         // `&[T]` or `&mut [T]` that this argument borrows, and the element
         // type matches. `&self` permits only shared access to it.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr().cast(), self.len) }
+    }
+
+    /// Borrow the writable slice supplied by [`write`](Self::write) as `T`.
+    ///
+    /// # Panics
+    /// If the argument did not come from a writable slice of `T`.
+    #[allow(unsafe_code)]
+    pub fn as_mut_slice<T: BufferElement>(&mut self) -> &mut [T] {
+        assert!(
+            self.scalar_write
+                && self.kind.writable
+                && self.kind.element == Element::Scalar(T::TYPE),
+            "expected a writable {} buffer",
+            T::TYPE.name()
+        );
+        // SAFETY: `write` sets scalar_write from a live &mut [T] with the
+        // matching scalar kind. The argument's exclusive borrow keeps the
+        // slice exclusively borrowed for the returned reference's lifetime.
+        unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr().cast(), self.len) }
     }
 }
 
@@ -517,10 +561,30 @@ mod tests {
         assert_eq!(arg.kind(), BufferKind::new(ScalarType::F32, true));
         assert_eq!(arg.len(), 3);
         let address = arg.data();
+        arg.reborrow_column().unwrap().as_mut_slice::<f32>()[1] = 4.5;
         let shared = arg.as_read_only().expect("a slice has a read-only form");
         assert_eq!(shared.kind(), BufferKind::new(ScalarType::F32, false));
-        assert_eq!(shared.as_slice::<f32>(), &[1.5, 2.5, 3.5]);
+        assert_eq!(shared.as_slice::<f32>(), &[1.5, 4.5, 3.5]);
         assert_eq!(address, data.as_mut_ptr().cast());
+    }
+
+    #[test]
+    #[should_panic(expected = "expected a writable i32 buffer")]
+    fn a_record_with_scalar_layout_does_not_lend_a_mutable_scalar_slice() {
+        #[repr(transparent)]
+        #[derive(Clone, Copy)]
+        struct Wrapped(i32);
+        impl crate::KernelData for Wrapped {
+            const TYPE: DataType = DataType::Scalar(ScalarType::I32);
+        }
+
+        let mut data = [Wrapped(2)];
+        let original = data[0].0;
+        let mut arg = BufferArg::records_mut(&mut data);
+        assert_eq!(arg.kind(), BufferKind::WRITE_I32);
+        assert_eq!(arg.as_slice::<i32>(), &[original]);
+        assert_eq!(arg.reborrow_column().unwrap().kind(), BufferKind::READ_I32);
+        arg.as_mut_slice::<i32>();
     }
 
     #[test]

@@ -150,6 +150,13 @@ pub(super) unsafe fn run(
             }
             Op::Simd(Simd::LaneCount(l)) => word((width / l.bytes()) as u64),
             Op::Copy(v) => f.values[v],
+            Op::Checked(op, a, b) => {
+                let signed = graph.value_type(a).lane().unwrap().signed();
+                word(
+                    op.evaluate(signed, f.read(a), f.read(b))
+                        .ok_or(Trap::Overflow)?,
+                )
+            }
             Op::BoundsCheck(index, len) => {
                 if f.read(index) as u32 >= f.read(len) as u32 {
                     return Err(Trap::Bounds.into());

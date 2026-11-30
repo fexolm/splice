@@ -27,6 +27,25 @@ fn target_listing(text: &str, target: Target) -> String {
 }
 
 #[test]
+fn unsigned_variable_right_shifts_use_packed_avx_instructions() {
+    let fixture = include_str!("../../../../filetests/passes/packed-logical-shifts.lancy")
+        .lines()
+        .filter(|line| !line.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cases = fixture.split("\n---\n");
+    for mnemonic in ["vpsrlvd", "vpsrlvq"] {
+        let hir = cases.next().unwrap();
+        for profile in [Profile::Avx2, Profile::Avx512] {
+            let code = listing(hir, profile);
+            assert!(code.contains(mnemonic), "{profile:?}: {code}");
+            assert!(!code.contains(" call "), "{profile:?}: {code}");
+        }
+    }
+    assert!(cases.next().is_none());
+}
+
+#[test]
 fn avx_code_clears_upper_vector_state_before_host_calls_and_return() {
     use Profile;
     // A Rust call and the numeric fallback (`sin`) both enter host code.
@@ -222,6 +241,71 @@ fn wide_paired_shuffles_permute_in_the_destination_without_a_copy() {
         second[1..],
         ["vpermi2d zmm5,zmm2,zmm3", "vmovaps zmm3,zmm5"]
     );
+}
+
+#[test]
+fn packed_signed_qword_casts_have_no_avx2_call_or_stack_roundtrip() {
+    use crate::lir::Stage;
+    use iced_x86::{Mnemonic, Register};
+
+    let fixture = include_str!("../../../../filetests/passes/packed-qword-casts.lancy");
+    let directions = [("i64", Mnemonic::Vcvtqq2pd), ("f64", Mnemonic::Vcvttpd2qq)];
+    for (case, (from, packed)) in fixture.split("---").zip(directions) {
+        let text = case
+            .lines()
+            .filter(|line| !line.starts_with('@'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let function = crate::hir::text::parse(&text, &[]).unwrap();
+
+        for profile in [Profile::Avx2, Profile::Avx512] {
+            let target = Target::from_profile(profile).unwrap();
+            let mut selection = String::new();
+            let code = crate::lir::x64::emit::emit(
+                &target,
+                function.verified_module().unwrap(),
+                false,
+                &mut |stage| {
+                    if let Stage::Select(listing) = stage {
+                        selection.push_str(&listing());
+                    }
+                },
+            )
+            .unwrap();
+            assert!(
+                selection.contains(&format!("native.vec.{from}.cast")),
+                "{profile:?} {from}:\n{selection}"
+            );
+            let text = &code.bytes[..code.text_len];
+            let instructions: Vec<_> = Decoder::new(64, text, DecoderOptions::NONE)
+                .into_iter()
+                .collect();
+            let code = || super::disassembly::disassemble(text).unwrap();
+            assert!(
+                instructions
+                    .iter()
+                    .all(|inst| !inst.is_invalid() && inst.mnemonic() != Mnemonic::Call),
+                "{profile:?} {from}:\n{}",
+                code()
+            );
+            if profile == Profile::Avx2 {
+                assert!(
+                    instructions.iter().all(|inst| {
+                        !matches!(inst.memory_base(), Register::RSP | Register::RBP)
+                            || inst.memory_size().size() < target.vector_bytes()
+                    }),
+                    "{profile:?} {from}:\n{}",
+                    code()
+                );
+            } else {
+                assert!(
+                    instructions.iter().any(|inst| inst.mnemonic() == packed),
+                    "{profile:?} {from}:\n{}",
+                    code()
+                );
+            }
+        }
+    }
 }
 
 #[test]

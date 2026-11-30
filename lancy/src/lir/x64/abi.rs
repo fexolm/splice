@@ -17,8 +17,11 @@ pub(super) const fn gprs(encodings: &[usize]) -> PRegSet {
     set
 }
 
-pub(super) const fn vectors(mut start: usize, end: usize) -> PRegSet {
-    let mut regs = PRegSet::empty();
+pub(super) const fn vectors(start: usize, end: usize) -> PRegSet {
+    add_vectors(PRegSet::empty(), start, end)
+}
+
+const fn add_vectors(mut regs: PRegSet, mut start: usize, end: usize) -> PRegSet {
     while start < end {
         if start != SCRATCH {
             regs.add(PReg::new(start, RegClass::Vector));
@@ -27,6 +30,9 @@ pub(super) const fn vectors(mut start: usize, end: usize) -> PRegSet {
     }
     regs
 }
+
+/// Upper AVX-512 vector registers are volatile in both conventions.
+pub(super) const UPPER_VECTORS: PRegSet = vectors(16, 32);
 
 /// The vector register reserved for moves and inside pseudo-ops. Win64
 /// preserves XMM6..15, so a volatile register serves both conventions.
@@ -109,9 +115,29 @@ pub(crate) static WIN64: Abi = abi(
     6,
 );
 
+const fn upper_env(abi: &Abi) -> MachineEnv {
+    let mut preferred = abi.env.preferred_regs_by_class;
+    preferred[2] = add_vectors(preferred[2], 16, 32);
+    MachineEnv {
+        preferred_regs_by_class: preferred,
+        non_preferred_regs_by_class: abi.env.non_preferred_regs_by_class,
+        scratch_by_class: abi.env.scratch_by_class,
+        fixed_stack_slots: Vec::new(),
+    }
+}
+
+static SYSV_UPPER: MachineEnv = upper_env(&SYSV);
+static WIN64_UPPER: MachineEnv = upper_env(&WIN64);
+
 impl Abi {
-    pub(crate) fn env(&'static self) -> &'static MachineEnv {
-        &self.env
+    pub(crate) fn env(&'static self, upper: bool) -> &'static MachineEnv {
+        if !upper {
+            &self.env
+        } else if self.is_win64() {
+            &WIN64_UPPER
+        } else {
+            &SYSV_UPPER
+        }
     }
 
     pub(crate) fn is_win64(&self) -> bool {
@@ -148,9 +174,21 @@ pub(crate) struct Machine {
     /// The widest value a vector register holds in the function: spills
     /// and moves of the `Vector` class use this width (X64-08).
     pub register_bytes: usize,
+    /// Every selected vector operand has an encoding for the upper registers.
+    pub upper_vectors: bool,
 }
 
 impl Machine {
+    /// Upper registers can be written by external calls or another function
+    /// even when this function has an operand restricted to the lower set.
+    pub(super) fn upper_volatile(self) -> PRegSet {
+        if self.cpu.bytes == 64 && (!self.abi.is_win64() || self.cpu.isa.vl) {
+            UPPER_VECTORS
+        } else {
+            PRegSet::empty()
+        }
+    }
+
     pub(crate) fn new(target: &splice_target::Target) -> Self {
         let isa = target
             .x86()
@@ -158,6 +196,7 @@ impl Machine {
         Self {
             cpu: Cpu::new(target.vector_bytes(), isa),
             register_bytes: target.vector_bytes(),
+            upper_vectors: false,
             abi: match target.calling_convention() {
                 CallingConvention::Win64 => &WIN64,
                 _ => &SYSV,

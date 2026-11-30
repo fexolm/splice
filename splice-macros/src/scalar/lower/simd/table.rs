@@ -73,6 +73,10 @@ macro_rules! rule {
     };
 }
 
+pub(super) fn variable_shift() -> Signature {
+    rule!((v; count: Vector) -> Vector, __SpliceOp::ShrVar, [v, count])
+}
+
 macro_rules! registry {
     ($(($owner:path, $($name:literal)|+) => $sig:expr),+ $(,)?) => {
         pub(super) fn lookup(owner: Owner, name: &str) -> Option<Signature> {

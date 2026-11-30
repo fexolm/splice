@@ -97,6 +97,68 @@ macro_rules! compile_all {
 }
 
 #[kernel]
+fn widen_u8_to_u16(input: &[u8], output: &mut [u16]) {
+    let bytes = Lane::<u8>::load(input, 0);
+    bytes.widen_low::<u16>().store(output, 1);
+    bytes
+        .widen_high::<u16>()
+        .store(output, 1 + Lane::<u16>::element_width());
+}
+
+#[test]
+fn unsigned_widen_zero_extends_both_vector_halves_in_order() {
+    fn check<B: Codegen<Output: Executable>>(
+        options: splice::BuildOptions,
+        ir: &splice::TypedIr<widen_u8_to_u16::Signature>,
+        input: &[u8],
+        expected: &[u16],
+    ) {
+        let direct =
+            widen_u8_to_u16::build_with_options::<B>(options, widen_u8_to_u16::BuildArgs {})
+                .unwrap();
+        let portable = B::compile(ir).unwrap();
+        for code in [&direct, &portable] {
+            let mut output = vec![u16::MAX; expected.len()];
+            code.call(widen_u8_to_u16::CallArgs {
+                input,
+                output: &mut output,
+            })
+            .unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
+    let width = splice::Target::host().unwrap().vector_bytes();
+    let mut input: Vec<_> = (0..width).map(|lane| 0x80 | lane as u8).collect();
+    input[1] = 0xff;
+    input[width / 2 + 1] = 0;
+    let expected: Vec<_> = std::iter::once(u16::MAX)
+        .chain(input.iter().copied().map(u16::from))
+        .chain(std::iter::once(u16::MAX))
+        .collect();
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        let ir = widen_u8_to_u16::ir_with_options(options).unwrap();
+        let widens: Vec<_> = splice_testkit::simd_ops(&ir)
+            .into_iter()
+            .filter(|simd| matches!(simd.op, SimdOp::Widen { .. }))
+            .collect();
+        assert_eq!(
+            widens,
+            [false, true].map(|high| Simd {
+                element: ScalarType::U8,
+                op: SimdOp::Widen {
+                    to: ScalarType::U16,
+                    high,
+                },
+            })
+        );
+        splice_testkit::each_backend!(B => check::<B>(options, &ir, &input, &expected));
+    }
+}
+
+#[kernel]
 fn typed_float_lanes(
     input: &[f32],
     fused: &mut [f32],
@@ -207,6 +269,56 @@ fn unsigned_lanes_compare_shift_and_narrow_across_backends() {
         }
         assert_eq!(out[n], 21);
         assert_eq!(narrow[2 * n], 43);
+    }
+}
+
+#[kernel]
+fn narrow_u16_to_u8(low: &[u16], high: &[u16], output: &mut [u8]) {
+    let low = Lane::<u16>::load(low, 0);
+    let high = Lane::<u16>::load(high, 0);
+    low.narrow::<u8>(high).store(output, 1);
+}
+
+#[test]
+fn unsigned_narrow_truncates_and_concatenates_both_vectors() {
+    fn check<B: Codegen<Output: Executable>>(options: splice::BuildOptions) {
+        let ir = narrow_u16_to_u8::ir_with_options(options).unwrap();
+        assert!(splice_testkit::simd_ops(&ir).contains(&Simd {
+            element: ScalarType::U16,
+            op: SimdOp::Narrow(ScalarType::U8),
+        }));
+
+        let n = options.target.vector_bytes() / size_of::<u16>();
+        let edges = [0, 0xff, 0x100, 0x8000, 0xffff];
+        let low: Vec<u16> = (0..n)
+            .map(|i| edges.get(i).copied().unwrap_or(0x8100 | i as u16))
+            .collect();
+        let high: Vec<u16> = (0..n).map(|i| 0x43a0 + i as u16).collect();
+        let mut expected = vec![0x6b];
+        expected.extend(low.iter().chain(&high).map(|&value| value as u8));
+        expected.push(0x6b);
+
+        for kernel in [
+            narrow_u16_to_u8::build_with_options::<B>(options, narrow_u16_to_u8::BuildArgs {})
+                .unwrap(),
+            B::compile(&ir).unwrap(),
+        ] {
+            let mut output = vec![0x6b; expected.len()];
+            assert_eq!(
+                kernel.call(narrow_u16_to_u8::CallArgs {
+                    low: &low,
+                    high: &high,
+                    output: &mut output,
+                }),
+                Ok(())
+            );
+            assert_eq!(output, expected);
+        }
+    }
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
     }
 }
 
@@ -577,7 +689,7 @@ fn compact_high_words(src: &[i32], flags: &[i32], out: &mut [i32], offset: i32) 
 fn rearrange_columns(src: &[i32], flags: &[i32], indices: &[i32], out: &mut [i32]) -> i32 {
     let values = Lane::load(src, 0);
     let keep = Lane::load(flags, 0).simd_ne(Lane::<i32>::splat(0));
-    let compact = values.compress(keep);
+    let compact = Lane::compress(values, keep);
     compact.store(out, 0);
     let idx = Lane::load(indices, 0);
     values.swizzle(idx).store(out, Lane::<i32>::element_width());
@@ -689,6 +801,79 @@ fn compress_and_swizzle_return_vectors_with_zero_in_unused_lanes() {
             assert_eq!(result, last);
             assert_eq!(out, want);
         }
+    }
+}
+
+#[kernel]
+fn compress_i64(src: &[i64], flags: &[i64], out: &mut [i64]) {
+    let keep = Lane::load(flags, 0).simd_ne(Lane::<i64>::splat(0));
+    Lane::load(src, 0).compress(keep).store(out, 0);
+}
+
+#[test]
+fn i64_compress_preserves_selected_words_and_zeros_the_tail() {
+    fn check<B: Codegen<Output: Executable>>(options: splice::BuildOptions) {
+        let ir = compress_i64::ir_with_options(options).unwrap();
+        assert!(
+            splice_testkit::simd_ops(&ir).contains(&Simd {
+                element: ScalarType::I64,
+                op: SimdOp::Compress,
+            }),
+            "the typed method should stage as an i64 compress"
+        );
+        let direct =
+            compress_i64::build_with_options::<B>(options, compress_i64::BuildArgs {}).unwrap();
+        let portable = B::compile(&ir).unwrap();
+
+        let width = options.target.vector_bytes() / size_of::<i64>();
+        let src: Vec<i64> = (0..width as i64)
+            .map(|lane| {
+                let value = 0x1234_5678_9abc_def0 + lane * 0x1_0000_0111;
+                if lane % 2 == 0 { value } else { !value }
+            })
+            .collect();
+        let guard = i64::MIN;
+        for bits in [
+            0,
+            u64::MAX,
+            0x5555_5555_5555_5555,
+            0xaaaa_aaaa_aaaa_aaaa,
+            1 << (width - 1),
+        ] {
+            // Detect a comparison that reads only the low word of the flag.
+            let flags: Vec<i64> = (0..width)
+                .map(|lane| if (bits >> lane) & 1 != 0 { 1 << 42 } else { 0 })
+                .collect();
+            let mut expected = vec![guard];
+            expected.extend(
+                src.iter()
+                    .zip(&flags)
+                    .filter_map(|(&value, &flag)| (flag != 0).then_some(value)),
+            );
+            expected.resize(width + 1, 0);
+            expected.push(guard);
+
+            for (route, code) in [("direct", &direct), ("portable", &portable)] {
+                let mut out = vec![guard; width + 2];
+                code.call(compress_i64::CallArgs {
+                    src: &src,
+                    flags: &flags,
+                    out: &mut out[1..=width],
+                })
+                .unwrap();
+                assert_eq!(
+                    out,
+                    expected,
+                    "{} {route} {options:?} mask {bits:#x}",
+                    std::any::type_name::<B>()
+                );
+            }
+        }
+    }
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
     }
 }
 
@@ -1814,6 +1999,105 @@ fn float_to_integer_lanes_saturate_and_send_nan_to_zero() {
             assert_eq!(signed[i], singles[i] as i32, "{}", singles[i]);
             assert_eq!(unsigned[i], singles[i] as u32, "{}", singles[i]);
             assert_eq!(wide[i], doubles[i] as i64, "{}", doubles[i]);
+        }
+    }
+}
+
+#[kernel]
+fn signed_qword_casts(ints: &[i64], floats: &[f64], as_ints: &mut [i64], as_floats: &mut [f64]) {
+    let width = Lane::<i64>::element_width();
+    let mut offset = 0;
+    while offset < ints.len() {
+        let ints_lane = Lane::load(ints, offset);
+        let floats_lane = Lane::load(floats, offset);
+        ints_lane.cast::<f64>().store(as_floats, offset);
+        floats_lane.cast::<i64>().store(as_ints, offset);
+        // Keep both inputs live across their casts.
+        ints_lane.store(as_ints, ints.len() + offset);
+        floats_lane.store(as_floats, ints.len() + offset);
+        offset += width;
+    }
+}
+
+#[test]
+fn signed_qword_lane_casts_round_saturate_and_preserve_live_inputs() {
+    let int_edges = [
+        0,
+        i64::MIN,
+        i64::MAX,
+        i64::MIN + 511,
+        i64::MIN + 512,
+        i64::MIN + 513,
+        (1 << 53) + 1,
+        (1 << 53) + 3,
+        -((1 << 53) + 1),
+        -((1 << 53) + 3),
+        0x1234_5678_90ab_cdef,
+        -0x1234_5678_90ab_cdef,
+    ];
+    let float_edges = [
+        0x7ff8_0000_0000_0011,
+        0xfff0_0000_0000_0022,
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x43df_ffff_ffff_ffff,
+        0x43e0_0000_0000_0000,
+        0x43e0_0000_0000_0001,
+        0xc3df_ffff_ffff_ffff,
+        0xc3e0_0000_0000_0000,
+        0xc3e0_0000_0000_0001,
+        0.0f64.to_bits(),
+        (-0.0f64).to_bits(),
+        1,
+        1.9f64.to_bits(),
+        (-1.9f64).to_bits(),
+    ];
+    let width = splice::Target::host().unwrap().vector_bytes() / size_of::<i64>();
+    let rows = float_edges.len().div_ceil(width) * width;
+    let ints: Vec<_> = int_edges.into_iter().cycle().take(rows).collect();
+    let floats: Vec<_> = float_edges
+        .into_iter()
+        .cycle()
+        .take(rows)
+        .map(f64::from_bits)
+        .collect();
+    let expected_ints: Vec<_> = floats
+        .iter()
+        .map(|&x| x as i64)
+        .chain(ints.iter().copied())
+        .collect();
+    let expected_floats: Vec<_> = ints
+        .iter()
+        .map(|&x| (x as f64).to_bits())
+        .chain(floats.iter().map(|x| x.to_bits()))
+        .collect();
+
+    for mode in [splice::Mode::Release, splice::Mode::Debug] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        let ir = signed_qword_casts::ir_with_options(options).unwrap();
+        let mut compiled = Vec::new();
+        splice_testkit::each_backend!(B => kernels(
+            &mut compiled,
+            signed_qword_casts::build_with_options::<B>(options, signed_qword_casts::BuildArgs {}),
+            B::compile(&ir),
+        ));
+        for kernel in &compiled {
+            let mut as_ints = vec![0; rows * 2];
+            let mut as_floats = vec![0.0; rows * 2];
+            kernel
+                .call(
+                    &[],
+                    &mut [
+                        BufferArg::read(&ints),
+                        BufferArg::read(&floats),
+                        BufferArg::write(&mut as_ints),
+                        BufferArg::write(&mut as_floats),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(as_ints, expected_ints);
+            let bits: Vec<_> = as_floats.into_iter().map(f64::to_bits).collect();
+            assert_eq!(bits, expected_floats);
         }
     }
 }

@@ -174,6 +174,10 @@ impl Rules<'_> {
                 return Inst::Copy(self.dst(), self.input(v));
             }
             Op::Bitcast(to, v) => return self.bitcast(to, v),
+            Op::Checked(op, a, b) => {
+                let signed = self.ty(a).lane().unwrap().signed();
+                return Inst::Checked(op, signed, self.dst(), self.input(a), self.input(b));
+            }
             Op::BoundsCheck(index, length) => {
                 return Inst::Check(self.input(index), self.input(length));
             }

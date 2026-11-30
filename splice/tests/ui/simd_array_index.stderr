@@ -1,0 +1,5 @@
+error: SIMD array index must be known at kernel build time
+ --> tests/ui/simd_array_index.rs:7:11
+  |
+7 |     slots[index].store(dst, 0);
+  |           ^^^^^

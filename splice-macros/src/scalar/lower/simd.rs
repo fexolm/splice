@@ -4,7 +4,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::ToTokens;
 mod table;
 use syn::{Expr, GenericArgument, Path, PathArguments, Result, Type, visit::Visit};
-use table::{Output, Owner, Param, Signature, lookup};
+use table::{Output, Owner, Param, Signature, lookup, variable_shift};
 
 /// The element of a slice, vector or mask: a named primitive, a generic
 /// parameter of the kernel, or the lane index type of a generic parameter.
@@ -135,15 +135,18 @@ fn splat_element(expr: &Expr) -> Option<Elem> {
         _ => None,
     }
 }
-pub(super) fn vector_type(t: &Type, types: &[&Ident]) -> Option<Scalar> {
+pub(super) fn vector_type_segment(t: &Type) -> Option<&syn::PathSegment> {
     let Type::Path(p) = t else { return None };
-    let s = p.path.segments.last()?;
-    if s.ident == "Lane" {
-        Some(Scalar::Vector(generic(s, types)?))
-    } else if s.ident == "Mask" {
-        Some(Scalar::Mask(generic(s, types)?))
+    let segment = p.path.segments.last()?;
+    (segment.ident == "Lane" || segment.ident == "Mask").then_some(segment)
+}
+pub(super) fn vector_type(t: &Type, types: &[&Ident]) -> Option<Scalar> {
+    let segment = vector_type_segment(t)?;
+    let element = generic(segment, types)?;
+    if segment.ident == "Lane" {
+        Some(Scalar::Vector(element))
     } else {
-        None
+        Some(Scalar::Mask(element))
     }
 }
 /// Resolve Type::method and <Type>::method. Rust checks the nominal owner
@@ -220,11 +223,19 @@ fn operator_witness(path: &syn::ExprPath, owner: &Path) -> TokenStream {
     if path.qself.as_ref().is_none_or(|q| q.position != 1) || !standard_operator(path) {
         return TokenStream::new();
     }
-    let name = &path.path.segments.first().unwrap().ident;
+    let operator = path.path.segments.first().unwrap();
+    let name = &operator.ident;
     let args = if name == "Not" {
         emit!(<Output = #owner>)
     } else if name == "Shr" {
-        emit!(<u32, Output = #owner>)
+        let rhs = match &operator.arguments {
+            PathArguments::AngleBracketed(args) => match args.args.first() {
+                Some(GenericArgument::Type(rhs)) => rhs.to_token_stream(),
+                _ => owner.to_token_stream(),
+            },
+            _ => owner.to_token_stream(),
+        };
+        emit!(<#rhs, Output = #owner>)
     } else if name.to_string().ends_with("Assign") {
         emit!(<#owner>)
     } else {
@@ -544,7 +555,7 @@ impl Lower<'_> {
             if !matches!(lane.arguments, PathArguments::None) && explicit.is_none() {
                 return err(
                     lane,
-                    "expected Lane<T> with one of i8, u8, i16, u16, i32, u32, i64, f32, f64",
+                    "expected Lane<T> with one of i8, u8, i16, u16, i32, u32, i64, u64, f32, f64",
                 );
             }
             let value = if sig.receiver {
@@ -662,6 +673,26 @@ impl Lower<'_> {
         Ok(Some(Value::new(stage, code)))
     }
 
+    /// A compound SIMD operator stages its declared assignment intrinsic.
+    pub(super) fn simd_compound(
+        &self,
+        kind: Scalar,
+        op: &str,
+        place: TokenStream,
+        rhs: TokenStream,
+        at: impl ToTokens,
+    ) -> Result<TokenStream> {
+        let method = match op {
+            "And" => "bitand_assign".to_owned(),
+            "Or" => "bitor_assign".to_owned(),
+            "Xor" => "bitxor_assign".to_owned(),
+            op => format!("{}_assign", op.to_lowercase()),
+        };
+        Ok(self
+            .simd_operator(kind, &method, vec![place, rhs], at)?
+            .code)
+    }
+
     pub(super) fn simd_operator(
         &self,
         t: Scalar,
@@ -694,7 +725,7 @@ impl Lower<'_> {
             syn::BinOp::BitAnd(_) => "bitand",
             syn::BinOp::BitOr(_) => "bitor",
             syn::BinOp::BitXor(_) => "bitxor",
-            syn::BinOp::Shr(_) => "shr",
+            syn::BinOp::Shr(_) => return self.simd_shr(t, l, r, &at.right),
             syn::BinOp::Eq(_)
             | syn::BinOp::Ne(_)
             | syn::BinOp::Lt(_)
@@ -713,17 +744,6 @@ impl Lower<'_> {
                 );
             }
         };
-        if method == "shr" {
-            // The shift count is known when the kernel is built.
-            let shift = self.host(r, &at.right)?;
-            let receiver = self.reg(l, t, at)?;
-            return self.simd_operator(
-                t,
-                method,
-                vec![receiver, emit!({let count: u32 = #shift; count & 31})],
-                at,
-            );
-        }
         self.simd_operator(
             t,
             method,
@@ -731,6 +751,24 @@ impl Lower<'_> {
             at,
         )
     }
+    fn simd_shr(&self, ty: Scalar, value: Value, count: Value, at: &Expr) -> Result<Value> {
+        let Scalar::Vector(element) = ty else {
+            return err(at, "a SIMD right shift requires vector lanes");
+        };
+        let value = self.reg(value, ty, at)?;
+        if matches!(count.stage, Stage::Reg(Scalar::Vector(_))) {
+            let count = self.reg(count, ty, at)?;
+            return Ok(self.simd_call(variable_shift(), element, None, vec![value, count]));
+        }
+        let count = self.host(count, at)?;
+        self.simd_operator(
+            ty,
+            "shr",
+            vec![value, emit!({let count: u32 = #count; count & 31})],
+            at,
+        )
+    }
+
     pub(super) fn simd_unary(
         &self,
         t: Scalar,
@@ -789,6 +827,12 @@ impl Lower<'_> {
     ) -> Result<Value> {
         if m.args.len() != sig.params.len() {
             return err(m.name, "wrong number of SIMD arguments");
+        }
+        if m.name == "shr" {
+            let arg = m.args[0];
+            let ty = Scalar::Vector(elem);
+            let count = self.expr_with_hint(arg, Some(ty))?;
+            return self.simd_shr(ty, receiver, count, arg);
         }
         let mut output = m
             .generics

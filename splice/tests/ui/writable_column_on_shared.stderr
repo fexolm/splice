@@ -1,0 +1,5 @@
+error: binding a mutable column requires &mut [BufferArg<'_>]
+ --> tests/ui/writable_column_on_shared.rs:3:5
+  |
+3 |     columns[0].as_mut_slice::<i64>()[0] = 1;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

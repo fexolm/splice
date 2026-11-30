@@ -81,7 +81,7 @@ pub(super) fn generate(
         let mut ty = param.ty.clone();
         elision.visit_type_mut(&mut ty);
         match param.binding {
-            Binding::Aggregate(_) | Binding::Layout => {
+            Binding::Aggregate(_) | Binding::SimdArray(..) | Binding::Layout => {
                 unreachable!("local used as a formal parameter")
             }
             Binding::Host(_) => host.push((name, ty)),
@@ -102,8 +102,8 @@ pub(super) fn generate(
                 written_buffers.push((name, ty.clone(), None));
                 runtime.push((name, ty));
             }
-            Binding::Columns => {
-                columns = Some(name);
+            Binding::Columns { writable } => {
+                columns = Some((name, writable));
                 runtime.push((name, ty));
             }
         }
@@ -166,6 +166,7 @@ pub(super) fn generate(
         }
     }
     let (_, _, invoke_where) = invoke_generics.split_for_impl();
+    let fixed_buffers = written_buffers.len();
     let buffers = written_buffers.iter().map(|(name, ty, elem)| {
         if elem.is_none() {
             return emit!(#root::BufferArg::context(&mut __splice_runtime_context));
@@ -217,14 +218,19 @@ pub(super) fn generate(
             let mut __splice_runtime_context = #root::__private::RuntimeContext::new(&__SPLICE_CONTEXT_SIGNATURE, &mut __splice_dispatch);
         }
     });
-    let buffers = if let Some(columns) = columns {
+    let buffers = if let Some((columns, writable)) = columns {
+        let (iter, reborrow) = if writable {
+            (emit!(iter_mut), emit!(reborrow_column))
+        } else {
+            (emit!(iter), emit!(as_read_only))
+        };
         emit! {
-            let mut __splice_buffers = ::std::vec![#(#buffers),*];
-            let __splice_fixed = __splice_buffers.len();
-            for (__splice_index, __splice_column) in self.#columns.iter().enumerate() {
+            let mut __splice_buffers = ::std::vec::Vec::with_capacity(#fixed_buffers + self.#columns.len());
+            #(__splice_buffers.push(#buffers);)*
+            for (__splice_index, __splice_column) in self.#columns.#iter().enumerate() {
                 // A context is not a column: report it at its position.
-                __splice_buffers.push(__splice_column.as_read_only().ok_or(
-                    #root::SignatureError::Context { buffer: __splice_fixed + __splice_index },
+                __splice_buffers.push(__splice_column.#reborrow().ok_or(
+                    #root::SignatureError::Context { buffer: #fixed_buffers + __splice_index },
                 )?);
             }
         }

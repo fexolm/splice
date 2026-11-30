@@ -6,6 +6,7 @@ pub(in crate::lir::x64) enum Rule {
     Class(Unary),
     Compare(i32, bool),
     Convert,
+    Avx2QwordConvert,
     Recip,
     Fract,
     Round,
@@ -16,7 +17,7 @@ impl Rule {
     pub(super) fn temps(self, input: Type) -> usize {
         match self {
             Self::Sign(_) | Self::Recip | Self::Fract | Self::Compare(..) => 0,
-            Self::CopySign => 1,
+            Self::CopySign | Self::Avx2QwordConvert => 1,
             Self::MinMax(_) => 2,
             Self::Convert if !input.lane().unwrap().float() => 0,
             Self::Class(_) | Self::Convert => 2,
@@ -140,6 +141,8 @@ impl Rule {
                 }
                 v.and(d, d, b)
             }
+            Self::Avx2QwordConvert if e.float() => f64_to_i64_avx2(v, d, x, t[0]),
+            Self::Avx2QwordConvert => i64_to_f64_avx2(v, d, x, t[0]),
             Self::Convert if !e.float() => match (n, e.signed(), v.width) {
                 (4, true, 16) => v.a.cvtdq2ps(XMM[d], XMM[x]),
                 (4, true, 32) => v.a.vcvtdq2ps(YMM[d], YMM[x]),
@@ -230,6 +233,57 @@ impl Rule {
         }
     }
 }
+
+fn avx2_qword_constant(v: &mut Vector<'_>, bits: u64) -> AsmMemoryOperand {
+    let mut bytes = [0; 64];
+    for word in bytes[..32].chunks_exact_mut(8) {
+        word.copy_from_slice(&bits.to_le_bytes());
+    }
+    ptr(v.pool.label(v.a, bytes, 32))
+}
+
+fn i64_to_f64_avx2(v: &mut Vector<'_>, dst: usize, src: usize, temp: usize) -> Result {
+    let (d, x, t) = (YMM[dst], YMM[src], YMM[temp]);
+    let high_bias = avx2_qword_constant(v, 0x4530_0000_8000_0000);
+    let subtract = avx2_qword_constant(v, 0x4530_0000_8010_0000);
+    let low_bias = avx2_qword_constant(v, 0x4330_0000_0000_0000);
+    // XOR biases the signed high dword into an unsigned mantissa whose
+    // unit is 2^32. Subtract 2^84 + 2^63 + 2^52 exactly. The low dword
+    // forms 2^52 + lo exactly, leaving only the final addition to round.
+    v.a.vpsrlq(d, x, 32)?;
+    v.a.vpxor(d, d, high_bias)?;
+    v.a.vsubpd(d, d, subtract)?;
+    v.a.vpblendd(t, x, low_bias, 0xaa)?;
+    v.a.vaddpd(d, d, t)
+}
+
+fn f64_to_i64_avx2(v: &mut Vector<'_>, dst: usize, src: usize, temp: usize) -> Result {
+    fn truncate_pair(a: &mut CodeAssembler, dst: AsmRegisterXmm, src: AsmRegisterXmm) -> Result {
+        // A recipe may overwrite only its output, its own temporaries, and
+        // the allocator's move scratch R10/XMM5. Save the odd lane first
+        // so the high half can be converted in place.
+        let odd = XMM[crate::lir::x64::inst::SCRATCH];
+        a.vpermilpd(odd, src, 1)?;
+        a.vcvttsd2si(r10, src)?;
+        a.vmovq(dst, r10)?;
+        a.vcvttsd2si(r10, odd)?;
+        a.vpinsrq(dst, dst, r10, 1)
+    }
+
+    let positive_limit = avx2_qword_constant(v, 0x43e0_0000_0000_0000); // 2^63
+    let (d, x, t) = (YMM[dst], YMM[src], YMM[temp]);
+    v.a.vextractf128(XMM[temp], x, 1)?;
+    truncate_pair(v.a, XMM[dst], XMM[src])?;
+    truncate_pair(v.a, XMM[temp], XMM[temp])?;
+    v.a.vinsertf128(d, d, XMM[temp], 1)?;
+    // The hardware indefinite value is MIN. Flip it to MAX for ordered
+    // positive overflow, then clear unordered lanes for Rust's NaN to zero.
+    v.a.vcmppd(t, x, positive_limit, 29)?; // GE_OQ
+    v.a.vxorpd(d, d, t)?;
+    v.a.vcmppd(t, x, x, 7)?; // ORD_Q
+    v.a.vandpd(d, d, t)
+}
+
 fn subtract(v: &mut Vector, n: usize, d: usize, x: usize, y: usize) -> Result {
     if n == 4 {
         binary!(v, d, x, y, subps, vsubps, vsubps)

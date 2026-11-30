@@ -1,12 +1,35 @@
 use super::Rules;
 use crate::{
     CompileError,
-    hir::{Binary, Op, Value},
+    hir::{Binary, CheckedBinary, Op, Value},
     lir::x64::inst::{Alu, Cond, Inst, Int, Rhs, Shift},
 };
 use regalloc2::{RegClass, VReg};
 
 impl Rules<'_> {
+    pub(super) fn checked(&mut self, op: CheckedBinary, a: Value, b: Value) -> Inst {
+        let int = Int::of(self.ty(a)).expect("verified checked integer operation");
+        let immediate = |value| match self.ctx.defining_op(value) {
+            Some(Op::Literal(_, bits)) => i32::try_from(bits as i64).ok(),
+            _ => None,
+        };
+        let (a, b) = if op != CheckedBinary::Sub && immediate(b).is_none() && immediate(a).is_some()
+        {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let rhs = if op == CheckedBinary::Mul && !int.signed {
+            // The one-operand MUL has no immediate form.
+            Rhs::Reg(self.input(b))
+        } else if let Some(value) = immediate(b) {
+            Rhs::Imm(value)
+        } else {
+            Rhs::Reg(self.input(b))
+        };
+        Inst::Checked(op, int, self.dst(), self.input(a), rhs)
+    }
+
     pub(super) fn binary(
         &mut self,
         kind: Binary,

@@ -206,21 +206,21 @@ impl Lower<'_> {
                 return Ok(emit!(::std::format!("{}loop {}", #label, #body)));
             }
             Expr::MethodCall(method) => {
-                if let Expr::Index(index) = &*method.receiver
-                    && let Expr::Path(table) = &*index.expr
-                    && matches!(self.binding(table), Some(Binding::Columns))
-                    && let Some(elem) = method
-                        .turbofish
-                        .as_ref()
-                        .and_then(|args| super::simd::element_argument(args, self.types))
+                if let Some(super::memory::ColumnAccess {
+                    table,
+                    index,
+                    element: elem,
+                    writable,
+                }) = self.column_access(method)?
                 {
-                    let slot = self.source_known(&index.index)?;
+                    let accessor = &method.method;
+                    let slot = self.source_known(index)?;
                     let element = elem.tokens(root, self.types);
                     let ty = elem.ty(root, self.types);
                     return Ok(emit!({
                         let slot = #slot;
-                        #root::frontend::scalar::column_kind(__splice_column_layout, slot, #element)?;
-                        ::std::format!("{}[{}].as_slice::<{}>()", ::core::stringify!(#table), slot, ::core::stringify!(#ty))
+                        #root::frontend::scalar::column_kind_with_access(__splice_column_layout, slot, #element, #writable)?;
+                        ::std::format!("{}[{}].{}::<{}>()", ::core::stringify!(#table), slot, ::core::stringify!(#accessor), ::core::stringify!(#ty))
                     }));
                 }
             }
