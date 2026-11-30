@@ -115,6 +115,45 @@ fn query(
 
 Здесь `filter_ge` — обычное ядро с `&[i32]` и порогом `#[comptime] val: i32`. При вызове `call` поля структуры обозначают выходной буфер и набор колонок в порядке раскладки. Одно ядро принимает разные батчи с этой раскладкой. Для другой раскладки нужно собрать специализацию по новой схеме. Ядро принимает одну таблицу после обычных параметров-срезов. Таблица доступна в точке входа, а выбранный из неё срез можно передавать во вложенные ядра. [Исполняемый пример и тесты](splice/tests/column_table.rs)
 
+Для записи объявите таблицу как `&mut [BufferArg<'_>]`. В раскладке укажите,
+какие колонки допускают запись. Передайте их через `BufferArg::write` и
+выберите типизированный срез через `as_mut_slice::<T>()`. Читаемые колонки
+можно передать через `BufferArg::read` и выбрать через `as_slice::<T>()`.
+Завершайте изменяемое заимствование перед следующим обращением к той же
+таблице через индекс.
+
+```rust
+# use splice::{BufferArg, BufferKind, kernel, lancy::Lancy};
+#[kernel]
+fn project(
+    #[comptime] layout: &[BufferKind],
+    #[columns(layout)] columns: &mut [BufferArg<'_>],
+) {
+    let rows = columns[0].as_slice::<i32>().len();
+    for row in 0..rows {
+        let value = columns[0].as_slice::<i32>()[row];
+        columns[1].as_mut_slice::<i32>()[row] = value * 2;
+        columns[2].as_mut_slice::<i32>()[row] = value + 1;
+    }
+}
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let layout = [BufferKind::READ_I32, BufferKind::WRITE_I32, BufferKind::WRITE_I32];
+let code = project::build::<Lancy>(project::BuildArgs { layout: &layout })?;
+let input = [3, 7];
+let mut doubled = [0; 2];
+let mut incremented = [0; 2];
+let mut columns = [
+    BufferArg::read(&input),
+    BufferArg::write(&mut doubled),
+    BufferArg::write(&mut incremented),
+];
+code.call(project::CallArgs { columns: &mut columns })?;
+assert_eq!(doubled, [6, 14]);
+assert_eq!(incremented, [4, 8]);
+# Ok(())
+# }
+```
+
 В `schema_plan` схема выбирает конкретные специализации `filter<T>`, `join<T>` и `project<T>`. Фильтр читает `i32`, `f32` и `i64`, соединение сравнивает ключи `i64`, а проекция вычисляет два булевых выражения над `u16` и `f64`. Ядра используют `&[T]` и `Lane<T>` с ограничением `T: LaneElement`. Элемент читается маскированной загрузкой одной полосы (`Lane::<T>::first_n(1)` и `load_select`): скалярное `col[row]` есть для любого конкретного типа, но не для обобщённого `T: LaneElement`: сравнение с comptime-значением `T` требует его типа при сборке. Режим `rust` печатает точку входа и все выбранные специализации. [Код примера](splice/examples/schema_plan.rs)
 
 ```sh

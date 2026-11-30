@@ -135,7 +135,9 @@ pub(super) enum Binding {
     Context,
     Word(Scalar),
     Host(usize), // Region in which the Rust binding was introduced.
-    Columns,
+    Columns {
+        writable: bool,
+    },
     Reg(Scalar, bool),
     SimdArray(Scalar, bool),
     Buffer(BufferType),
@@ -694,7 +696,7 @@ impl Lower<'_> {
                     let constant = Self::constant_name(&ident);
                     emit!(#root::debug::Value::Constant(#constant))
                 }
-                Binding::Columns
+                Binding::Columns { .. }
                 | Binding::Context
                 | Binding::Layout
                 | Binding::Aggregate(_)
@@ -982,9 +984,9 @@ impl Lower<'_> {
             return Ok(value);
         }
         match e {
-            Expr::Path(p) if matches!(self.binding(p), Some(Binding::Columns)) => err(
+            Expr::Path(p) if matches!(self.binding(p), Some(Binding::Columns { .. })) => err(
                 p,
-                "use columns[comptime_index].as_slice::<T>() to bind a typed column",
+                "bind a typed column through a build-time index and as_slice::<T>() or as_mut_slice::<T>()",
             ),
             Expr::Path(p) => Ok(self.path(p)),
             Expr::Paren(x) => self.expr_with_hint(&x.expr, hint),

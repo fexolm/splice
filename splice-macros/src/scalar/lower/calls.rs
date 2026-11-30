@@ -53,7 +53,12 @@ impl Lower<'_> {
             && !crate::scalar::methods::method_path(p)
             && !p.path.is_ident(self.name);
         let recursive = p.path.is_ident(self.name);
-        if recursive && self.formals.iter().any(|p| matches!(p, Binding::Columns)) {
+        if recursive
+            && self
+                .formals
+                .iter()
+                .any(|p| matches!(p, Binding::Columns { .. }))
+        {
             return err(c, "a column-table entry point cannot call itself");
         }
         let output = if recursive {

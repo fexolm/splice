@@ -1,10 +1,20 @@
 //! Runtime slices carry an immutable buffer identity through specialization.
 //! Only lengths, element accesses, and scalar computations become instructions.
+use super::simd::Elem;
 use super::{Lower, Scalar, Stage, Value, err};
 use crate::kast::types::Primitive;
 use proc_macro2::TokenStream;
 use splice_core::hir::MathOp;
-use syn::{BinOp, Expr, ExprCast, ExprIndex, ExprPath, ExprReference, Result, UnOp};
+use syn::{
+    BinOp, Expr, ExprCast, ExprIndex, ExprMethodCall, ExprPath, ExprReference, Result, UnOp,
+};
+
+pub(super) struct ColumnAccess<'a> {
+    pub(super) table: &'a ExprPath,
+    pub(super) index: &'a Expr,
+    pub(super) element: Elem,
+    pub(super) writable: bool,
+}
 
 pub(super) fn math_op(name: &str) -> Option<MathOp> {
     Some(match name {
@@ -76,39 +86,84 @@ const CORE_METHODS: [&str; 9] = [
 ];
 
 impl Lower<'_> {
+    pub(super) fn column_access<'a>(
+        &self,
+        method: &'a ExprMethodCall,
+    ) -> Result<Option<ColumnAccess<'a>>> {
+        let Expr::Index(index) = &*method.receiver else {
+            return Ok(None);
+        };
+        let Expr::Path(table) = &*index.expr else {
+            return Ok(None);
+        };
+        let Some(super::Binding::Columns { writable }) = self.binding(table) else {
+            return Ok(None);
+        };
+        let accessor = method.method.to_string();
+        let write = match accessor.as_str() {
+            "as_slice" if method.args.is_empty() => false,
+            "as_mut_slice" if method.args.is_empty() => true,
+            _ => {
+                return err(
+                    method,
+                    "use as_slice::<T>() or as_mut_slice::<T>() to bind a typed column",
+                );
+            }
+        };
+        if write && !writable {
+            return err(
+                method,
+                "binding a mutable column requires &mut [BufferArg<'_>]",
+            );
+        }
+        let Some(element) = method
+            .turbofish
+            .as_ref()
+            .and_then(|args| super::simd::element_argument(args, self.types))
+        else {
+            return err(
+                method,
+                &format!(
+                    "{accessor}::<T>() requires a slice element: a kernel scalar other than bool"
+                ),
+            );
+        };
+        Ok(Some(ColumnAccess {
+            table,
+            index: &index.index,
+            element,
+            writable: write,
+        }))
+    }
+
     /// The method call `e`.
     pub(super) fn method(&self, e: &Expr, hint: Option<Scalar>) -> Result<Value> {
         let Expr::MethodCall(m) = e else {
             unreachable!("a method call")
         };
-        if let Expr::Index(index) = &*m.receiver
-            && let Expr::Path(table) = &*index.expr
-            && matches!(self.binding(table), Some(super::Binding::Columns))
+        if let Some(ColumnAccess {
+            table,
+            index,
+            element: elem,
+            writable,
+        }) = self.column_access(m)?
         {
-            if m.method != "as_slice" || !m.args.is_empty() {
-                return err(m, "use as_slice::<T>() to bind a typed column");
-            }
-            let Some(elem) = m
-                .turbofish
-                .as_ref()
-                .and_then(|args| super::simd::element_argument(args, self.types))
-            else {
-                return err(
-                    m,
-                    "as_slice::<T>() requires a slice element: a kernel scalar other than bool",
-                );
-            };
-            let slot = self.host(self.expr(&index.index)?, &index.index)?;
+            let slot = self.host(self.expr(index)?, index)?;
             let root = self.root;
             let element = elem.tokens(root, self.types);
+            let bind = if writable {
+                emit!(#root::frontend::scalar::column_with_access(#table, #slot, #element, true)?)
+            } else {
+                emit!(#root::frontend::scalar::column(#table, #slot, #element)?)
+            };
             return Ok(Value::new(
                 Stage::Buffer(super::BufferType {
                     elem,
-                    write: false,
+                    write: writable,
                     utf8: false,
                     slice_of: None,
                 }),
-                emit!(#root::frontend::scalar::column(#table, #slot, #element)?),
+                bind,
             ));
         }
         if let Expr::MethodCall(chunks) = &*m.receiver

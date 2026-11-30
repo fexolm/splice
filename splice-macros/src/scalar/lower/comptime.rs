@@ -214,7 +214,7 @@ impl Lower<'_> {
                     ))
                 }
                 Some(
-                    Binding::Columns
+                    Binding::Columns { .. }
                     | Binding::Buffer(_)
                     | Binding::Context
                     | Binding::Layout
@@ -484,7 +484,9 @@ impl Lower<'_> {
                             }
                             if matches!(
                                 self.binding(path),
-                                Some(Binding::Reg(..) | Binding::Buffer(_) | Binding::Columns)
+                                Some(
+                                    Binding::Reg(..) | Binding::Buffer(_) | Binding::Columns { .. }
+                                )
                             ) {
                                 return Ok(if trait_owner.is_some() {
                                     emit!(::core::option::Option::None)
@@ -537,7 +539,9 @@ impl Lower<'_> {
                             }
                             if matches!(
                                 self.binding(p),
-                                Some(Binding::Reg(..) | Binding::Buffer(_) | Binding::Columns)
+                                Some(
+                                    Binding::Reg(..) | Binding::Buffer(_) | Binding::Columns { .. }
+                                )
                             ) {
                                 let ty = match self.binding(p) {
                                     Some(Binding::Reg(Scalar::Bool, _)) => emit!(bool),
