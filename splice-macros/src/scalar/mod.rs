@@ -177,9 +177,10 @@ pub(super) fn expand(
             source_args.push(emit!(#source::Argument::source(#id)));
             let writable = matches!(formal, Binding::Reg(_, true));
             let prefix = if writable { "mut " } else { "" };
-            let source_ty = if matches!(formal, Binding::Columns) {
+            let source_ty = if let Binding::Columns { writable } = formal {
+                let reference = if writable { "&mut [" } else { "&[" };
                 emit!(::core::concat!(
-                    "&[",
+                    #reference,
                     ::core::stringify!(#root::BufferArg),
                     "<'_>]"
                 ))
@@ -190,15 +191,15 @@ pub(super) fn expand(
                 ::std::format!("{}{}: {}", #prefix, ::core::stringify!(#id), #source_ty)
             ));
         }
-        if matches!(formal, Binding::Columns) {
+        if let Binding::Columns { writable } = formal {
             let FnArg::Typed(arg) = arg else {
                 unreachable!()
             };
             let layout = arg.attrs[0].parse_args::<syn::Expr>()?;
-            if columns.replace(layout).is_some() {
+            if columns.replace((layout, writable)).is_some() {
                 return Err(Error::new_spanned(arg, "a kernel accepts one column table"));
             }
-            column_parameter = Some(id.clone());
+            column_parameter = Some((id.clone(), writable));
         }
         helper_args.push(if matches!(formal, Binding::Host(_)) {
             emit!(#support::Host(#id))
@@ -216,7 +217,7 @@ pub(super) fn expand(
                 inline_args.push(emit!(#support::Host(#id)));
                 emit!(#support::Host(#id): #support::Host<#ty>)
             }
-            Binding::Columns => {
+            Binding::Columns { .. } => {
                 inline_args.push(emit!((__splice_columns, &__splice_column_slices[..])));
                 emit!(#id: (&[#hir::BufferKind], &[#hir::Slice]))
             }
@@ -407,9 +408,10 @@ pub(super) fn expand(
         });
         (emit!(#nested_source), TokenStream::new())
     } else {
-        let source_layout = columns.as_ref().map(|layout| emit! {
+        let source_layout = columns.as_ref().map(|(layout, writable)| emit! {
             let __splice_layout = #layout;
             let __splice_column_layout: &[#root::BufferKind] = ::core::convert::AsRef::as_ref(&__splice_layout);
+            #support::check_column_layout(__splice_column_layout, #writable)?;
         });
         let nested_source = if columns.is_none() {
             emit! {
@@ -583,7 +585,7 @@ pub(super) fn expand(
     };
     // The public kernel ABI transports i32 scalars and slices. SIMD helpers
     // expand into their caller so vectors and masks stay in typed registers.
-    let (setup, inner_call) = if let Some(mut layout) = columns {
+    let (setup, inner_call) = if let Some((mut layout, writable)) = columns {
         if typed_helper {
             return Err(Error::new_spanned(
                 sig,
@@ -595,9 +597,7 @@ pub(super) fn expand(
         let setup = emit! {
             let __splice_layout = #layout;
             let __splice_columns: &[#hir::BufferKind] = ::core::convert::AsRef::as_ref(&__splice_layout);
-            if __splice_columns.iter().any(|column| column.writable()) {
-                return ::core::result::Result::Err(#root::BuildError::staging("a shared column table cannot contain writable columns"));
-            }
+            #support::check_column_layout(__splice_columns, #writable)?;
             let __splice_column_count = __splice_columns.len();
             let mut __splice_kinds = (#kinds).to_vec();
             __splice_kinds.extend_from_slice(__splice_columns);
@@ -748,10 +748,11 @@ pub(super) fn expand(
         }
     }
     crate::declaration::native_body(&mut native.block)?;
-    if let Some(id) = column_parameter {
+    if let Some((id, writable)) = column_parameter {
+        let mutability = writable.then(|| emit!(mut));
         native.block.stmts.insert(
             0,
-            syn::parse_quote!(let #id: &[#root::BufferArg<'_>] = #id;),
+            syn::parse_quote!(let #id: &#mutability [#root::BufferArg<'_>] = #id;),
         );
     }
     native.attrs.push(syn::parse_quote!(#[allow(dead_code)]));
@@ -787,7 +788,7 @@ fn stage_param(binding: Binding) -> crate::kast::Param {
         Binding::Host(_) => Param::Known,
         Binding::Reg(t, _) | Binding::Word(t) => Param::Scalar(t.primitive()),
         Binding::Buffer(buffer) => Param::Slice(buffer.elem.primitive()),
-        Binding::Columns
+        Binding::Columns { .. }
         | Binding::Context
         | Binding::Aggregate(_)
         | Binding::Layout
@@ -815,22 +816,23 @@ fn parameter<'a>(arg: &'a FnArg, types: &[&Ident], name: Ident) -> Result<abi::P
     let binding = match arg.attrs.as_slice() {
         [attr] if matches!(&attr.meta, Meta::Path(p) if p.is_ident("comptime")) => Binding::Host(0),
         [attr] if matches!(&attr.meta, Meta::List(list) if list.path.is_ident("columns")) => {
-            let valid = match &*arg.ty {
-                Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-                    Type::Slice(s) => {
-                        matches!(&*s.elem, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "BufferArg"))
-                    }
-                    _ => false,
-                },
-                _ => false,
+            let writable = match &*arg.ty {
+                Type::Reference(r)
+                    if matches!(&*r.elem, Type::Slice(s)
+                        if matches!(&*s.elem, Type::Path(p)
+                            if p.path.segments.last().is_some_and(|s| s.ident == "BufferArg"))) =>
+                {
+                    Some(r.mutability.is_some())
+                }
+                _ => None,
             };
-            if mutable || !valid {
+            let Some(writable) = writable.filter(|_| !mutable) else {
                 return Err(Error::new_spanned(
                     arg,
-                    "expected columns: &[BufferArg<'_>]",
+                    "expected columns: &[BufferArg<'_>] or &mut [BufferArg<'_>]",
                 ));
-            }
-            Binding::Columns
+            };
+            Binding::Columns { writable }
         }
         [] if Scalar::from_type(&arg.ty, types)
             .is_some_and(|t| t.is_scalar() || matches!(t, Scalar::Vector(_) | Scalar::Mask(_))) =>

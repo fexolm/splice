@@ -250,3 +250,268 @@ fn invalid_column_casts_return_build_errors() {
     );
     staging(unchecked_query::print(1).unwrap_err(), "unknown column 1");
 }
+
+#[kernel(print)]
+#[allow(unused_variables, reason = "layout describes the staged column table")]
+fn project_columns(
+    #[comptime] layout: &[BufferKind],
+    #[comptime] wide_slot: usize,
+    fixed: &mut [i32],
+    row: usize,
+    #[columns(layout)] columns: &mut [BufferArg<'_>],
+) -> i64 {
+    let value = columns[1].as_slice::<i32>()[0];
+    fixed[0] = value;
+    let wide = columns[comptime!(wide_slot)].as_mut_slice::<i64>();
+    wide[0] = value as i64 * 5;
+    let fraction = columns[comptime!(2 - wide_slot)].as_mut_slice::<f64>();
+    fraction[row] = value as f64 / 2.0;
+    columns[wide_slot].as_slice::<i64>()[0]
+}
+
+fn projection_table<'a>(
+    wide_slot: usize,
+    input: &'a [i32],
+    wide: &'a mut [i64],
+    fraction: BufferArg<'a>,
+) -> [BufferArg<'a>; 3] {
+    let input = BufferArg::read(input);
+    let wide = BufferArg::write(wide);
+    if wide_slot == 0 {
+        [wide, input, fraction]
+    } else {
+        [fraction, input, wide]
+    }
+}
+
+#[derive(Clone, Copy, splice::KernelType)]
+#[repr(transparent)]
+struct FractionRecord(f64);
+
+fn check_projection<E: Executable>(code: &TypedKernel<project_columns::Signature, E>, slot: usize) {
+    use splice::{CallError, SignatureError, Trap, hir::Element};
+
+    let call = |fixed: &mut [i32], row, columns: &mut [BufferArg<'_>]| {
+        code.call(project_columns::CallArgs {
+            fixed,
+            row,
+            columns,
+        })
+    };
+
+    let input = [-9];
+    let (mut fixed, mut wide, mut fraction) = ([99], [99], [99.0; 2]);
+    {
+        let mut columns =
+            projection_table(slot, &input, &mut wide, BufferArg::write(&mut fraction));
+        assert_eq!(
+            call(&mut fixed, 0, &mut columns[..2]),
+            Err(CallError::Signature(SignatureError::Buffers {
+                expected: 4,
+                actual: 3
+            }))
+        );
+        assert_eq!(fixed, [99]);
+        assert_eq!(columns[slot].as_slice::<i64>(), [99]);
+        assert_eq!(columns[2 - slot].as_slice::<f64>(), [99.0; 2]);
+
+        for row in 0..2 {
+            assert_eq!(call(&mut fixed, row, &mut columns), Ok(-45));
+        }
+        assert_eq!(columns[2 - slot].as_slice::<f64>(), [-4.5; 2]);
+
+        // The first two stores commit before the final access fails.
+        fixed[0] = 99;
+        columns[slot].as_mut_slice::<i64>()[0] = 99;
+        assert_eq!(
+            call(&mut fixed, 2, &mut columns),
+            Err(CallError::Trap(Trap::Bounds))
+        );
+    }
+    assert_eq!((fixed, wide, fraction), ([-9], [-45], [-4.5; 2]));
+
+    let buffer = 1 + (2 - slot); // The fixed buffer precedes the dynamic table.
+    let mut wrong_type = [99u64];
+    let mut record = [FractionRecord(99.0)];
+    for (fraction, error) in [
+        (
+            BufferArg::read(&[99.0]),
+            SignatureError::ReadOnly { buffer },
+        ),
+        (
+            BufferArg::records_mut(&mut record),
+            SignatureError::ReadOnly { buffer },
+        ),
+        (
+            BufferArg::write(&mut wrong_type),
+            SignatureError::Element {
+                buffer,
+                expected: Element::Scalar(ScalarType::F64),
+            },
+        ),
+    ] {
+        let (mut fixed, mut wide) = ([99], [99]);
+        let mut columns = projection_table(slot, &input, &mut wide, fraction);
+        assert_eq!(
+            call(&mut fixed, 0, &mut columns),
+            Err(CallError::Signature(error))
+        );
+        assert_eq!(fixed, [99]);
+        assert_eq!(columns[slot].as_slice::<i64>(), [99]);
+    }
+    assert_eq!(wrong_type, [99]);
+    assert_eq!(record[0].0, 99.0);
+}
+
+#[test]
+fn writable_columns_project_directly_into_separate_typed_slices() {
+    use splice::{BuildOptions, Mode};
+
+    let int = BufferKind::READ_I32;
+    let wide = BufferKind::new(ScalarType::I64, true);
+    let fraction = BufferKind::new(ScalarType::F64, true);
+    for (slot, layout) in [(0, [wide, int, fraction]), (2, [fraction, int, wide])] {
+        let (mut fixed, mut ints, mut doubles) = ([0], [0], [0.0]);
+        let mut columns = projection_table(slot, &[-9], &mut ints, BufferArg::write(&mut doubles));
+        assert_eq!(
+            project_columns(&layout, slot, &mut fixed, 0, &mut columns),
+            -45
+        );
+        assert_eq!((fixed, ints, doubles), ([-9], [-45], [-4.5]));
+
+        let listing = project_columns::print(&layout, slot).unwrap();
+        assert!(listing.contains("columns: &mut ["), "{listing}");
+        assert!(
+            listing.contains(&format!("columns[{slot}].as_mut_slice::<i64>()")),
+            "{listing}"
+        );
+        assert!(!listing.contains("comptime"), "{listing}");
+        for mode in [Mode::Release, Mode::Debug] {
+            let options = BuildOptions::host(mode).unwrap();
+            let ir = project_columns::ir_with_options(options, &layout, slot).unwrap();
+            splice_testkit::each_backend!(B => {
+                let direct = project_columns::build_with_options::<B>(
+                    options,
+                    project_columns::BuildArgs { layout: &layout, wide_slot: slot },
+                ).unwrap();
+                check_projection(&direct, slot);
+                check_projection(&B::compile(&ir).unwrap(), slot);
+            });
+        }
+    }
+}
+
+#[test]
+fn writable_column_selection_checks_layout_during_specialization() {
+    use splice::__private::ContextSignature;
+
+    static CONTEXT: ContextSignature = ContextSignature::new(&[]);
+    let read = BufferKind::READ_I32;
+    let wide = BufferKind::new(ScalarType::I64, true);
+    let fraction = BufferKind::new(ScalarType::F64, true);
+    for (slot, layout, message) in [
+        (
+            0,
+            [BufferKind::new(ScalarType::I64, false), read, fraction],
+            "column 0 is read-only",
+        ),
+        (
+            0,
+            [fraction, read, fraction],
+            "column 0 expects i64 elements",
+        ),
+        (3, [wide, read, fraction], "unknown column 3"),
+        (
+            0,
+            [wide, read, BufferKind::context(&CONTEXT)],
+            "column 2 cannot be a Rust context",
+        ),
+    ] {
+        for error in [
+            project_columns::build::<Lancy>(project_columns::BuildArgs {
+                layout: &layout,
+                wide_slot: slot,
+            })
+            .err()
+            .unwrap(),
+            project_columns::ir(&layout, slot).err().unwrap(),
+            project_columns::print(&layout, slot).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, splice::BuildError::Staging(reason) if reason == message),
+                "{error:?}"
+            );
+        }
+    }
+
+    let schema = Schema(vec![BufferKind::new(ScalarType::I32, true)]);
+    let error = query::ir(&schema, &Plan::Empty).err().unwrap();
+    assert!(
+        matches!(&error, splice::BuildError::Staging(reason)
+        if reason == "a shared column table cannot contain writable columns"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn writable_column_tables_validate_trailing_slots() {
+    use splice::__private::{ContextArguments, ContextSignature, RuntimeContext};
+    use splice::{CallError, SignatureError, hir::Element};
+
+    static CONTEXT: ContextSignature = ContextSignature::new(&[]);
+
+    const COLUMN_COUNT: usize = 9;
+    let mut layout = [BufferKind::READ_I32; COLUMN_COUNT];
+    layout[0] = BufferKind::new(ScalarType::I64, true);
+    layout[2] = BufferKind::new(ScalarType::F64, true);
+    let ir = project_columns::ir(&layout, 0).unwrap();
+    let direct = project_columns::build::<Lancy>(project_columns::BuildArgs {
+        layout: &layout,
+        wide_slot: 0,
+    })
+    .unwrap();
+    let portable = Lancy::compile(&ir).unwrap();
+    for code in [&direct, &portable] {
+        let mut dispatcher = |_, _: ContextArguments<'_>| 0;
+        let mut context = RuntimeContext::new(&CONTEXT, &mut dispatcher);
+        for (last, result, outputs) in [
+            (BufferArg::read(&[1i32]), Ok(-45), ([-9], [-45], [-4.5])),
+            (
+                BufferArg::read(&[1.0f64]),
+                Err(CallError::Signature(SignatureError::Element {
+                    // Each layout also has one fixed buffer in front of its columns.
+                    buffer: COLUMN_COUNT,
+                    expected: Element::Scalar(ScalarType::I32),
+                })),
+                ([99], [99], [99.0]),
+            ),
+            (
+                BufferArg::context(&mut context),
+                Err(CallError::Signature(SignatureError::Context {
+                    buffer: COLUMN_COUNT,
+                })),
+                ([99], [99], [99.0]),
+            ),
+        ] {
+            let input = [-9];
+            let (mut fixed, mut wide, mut fraction) = ([99], [99], [99.0]);
+            let mut columns = Vec::from(projection_table(
+                0,
+                &input,
+                &mut wide,
+                BufferArg::write(&mut fraction),
+            ));
+            columns.extend((3..COLUMN_COUNT - 1).map(|_| BufferArg::read(&input)));
+            columns.push(last);
+            assert_eq!(
+                code.call(project_columns::CallArgs {
+                    fixed: &mut fixed,
+                    row: 0,
+                    columns: &mut columns,
+                }),
+                result,
+            );
+            assert_eq!((fixed, wide, fraction), outputs);
+        }
+    }
+}
