@@ -32,6 +32,7 @@ fn operations() -> Vec<SimdOp> {
         Swizzle,
         Count,
         Shr(3),
+        ShrVar,
         RotateLeft(5),
         CompressStore(b),
         Last,
@@ -69,6 +70,8 @@ fn operations() -> Vec<SimdOp> {
         MaskOr,
         MaskXor,
         MaskNot,
+        MaskFromBitmask,
+        MaskToBitmask,
         Any,
         All,
         Select,
@@ -116,6 +119,7 @@ fn stage(inst: Simd, b: &mut dyn KernelBuilder) -> splice::Result<Option<ValueTy
             Slot::Lane => b.constant(Constant::from(0))?,
             Slot::Element => b.constant(Constant::new(e, 0))?,
             Slot::Offset => zero,
+            Slot::Bitmask => b.constant(Constant::from(0x8040_3020_1008_0403u64))?,
             Slot::Bool | Slot::Converted(_) => unreachable!("not an operand"),
         });
     }
@@ -154,6 +158,7 @@ fn run(
         ScalarType::U32 => observe::<u32, u32>(call),
         ScalarType::I32 => observe::<i32, i32>(call),
         ScalarType::I64 => observe::<i64, i64>(call),
+        ScalarType::U64 => observe::<u64, u64>(call),
         ScalarType::F32 => observe::<f32, i32>(call),
         ScalarType::F64 => observe::<f64, i64>(call),
         e => unreachable!("{e:?} is not a lane element"),

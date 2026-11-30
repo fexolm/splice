@@ -4,7 +4,7 @@ use super::{
     compile::{CompiledFunction, compile},
     frame::{CHILD_ARGS, Frame},
     inst::{
-        Address, Cond, Expansion, Inst, MaskSelect, NativeInst, Quotient, Rhs, SelectCond,
+        Address, Alu, Cond, Expansion, Inst, MaskSelect, NativeInst, Quotient, Rhs, SelectCond,
         int::{self, Src},
     },
 };
@@ -12,7 +12,7 @@ use crate::lir::regalloc::Allocations;
 use crate::{
     CompileError, Limit, Trap,
     debug::{FrameInfo, FunctionInfo, Point},
-    hir::{Binary, Type, ssa::VerifiedBody},
+    hir::{Binary, CheckedBinary, Type, ssa::VerifiedBody},
     lir::{Stage, Stages, layout},
     module::{FunctionId, Module},
     support::slotmap::DenseMap,
@@ -20,7 +20,7 @@ use crate::{
 use iced_x86::{BlockEncoder, BlockEncoderOptions, IcedError, InstructionBlock, code_asm::*};
 use regalloc2::RegClass;
 use regalloc2::{Allocation, Edit, Function as _, InstOrEdit, VReg};
-use simd::{K, XMM, YMM, ZMM, opmask};
+use simd::{K, XMM, YMM, ZMM, bitmask, opmask};
 use std::collections::HashMap;
 
 /// The module's constant pool, emitted after the code (X64-16). Equal
@@ -701,11 +701,17 @@ impl Emitter<'_> {
             Inst::SplatLiteral(_, 0, dst) => {
                 // Zeroing idioms break the dependency on the old value; the
                 // VEX form also clears the upper bits of a wider register.
-                let x = simd::XMM[reg(dst)];
-                if width == 16 {
-                    a.pxor(x, x)
+                let dst = reg(dst);
+                if dst < XMM.len() {
+                    let x = XMM[dst];
+                    if width == 16 {
+                        a.pxor(x, x)
+                    } else {
+                        a.vpxor(x, x, x)
+                    }
                 } else {
-                    a.vpxor(x, x, x)
+                    let z = ZMM[dst];
+                    a.vpxord(z, z, z)
                 }
             }
             Inst::SplatLiteral(l, bits, dst) => {
@@ -745,6 +751,31 @@ impl Emitter<'_> {
             Inst::Imm(dst, n) => a.mov(r(dst), n),
             // Two-address forms: the destination reuses the left operand's register.
             Inst::Alu(op, ty, dst, _, rhs) => op.emit(a, ty, reg(dst), frame.source(allocs, rhs)),
+            Inst::Checked(op, ty, dst, _, rhs) => {
+                let src = frame.source(allocs, rhs);
+                let overflow = self.exits.trap(a, Trap::Overflow);
+                if op == CheckedBinary::Mul && !ty.signed {
+                    // The allocator places lhs and dst in RAX and accounts for RDX.
+                    // MUL sets CF when the high half is nonzero.
+                    match src {
+                        Src::Reg(s) => a.mul(R64[s])?,
+                        Src::Mem(m) => a.mul(qword_ptr(m))?,
+                        Src::Imm(_) => unreachable!("unsigned multiplication needs an r/m64"),
+                    }
+                } else {
+                    let op = match op {
+                        CheckedBinary::Add => Alu::Add,
+                        CheckedBinary::Sub => Alu::Sub,
+                        CheckedBinary::Mul => Alu::Mul,
+                    };
+                    op.emit(a, ty, reg(dst), src)?;
+                }
+                if ty.signed {
+                    a.jo(overflow)
+                } else {
+                    a.jb(overflow)
+                }
+            }
             Inst::Shift {
                 op,
                 int,
@@ -935,6 +966,28 @@ impl Emitter<'_> {
             Inst::MaskCount(dst, mask) => {
                 a.kmovw(r(dst), K[reg(mask)])?;
                 a.popcnt(r(dst), r(dst))
+            }
+            Inst::MaskFromBitmask(lane, dst, bits) => {
+                if width < 64 {
+                    bitmask::from_bits(a, self.constants, width, lane.bytes(), reg(dst), reg(bits))
+                } else if dst.class() == RegClass::Float {
+                    opmask::from_bits(a, cpu, lane, K[reg(dst)], reg(bits))
+                } else {
+                    opmask::from_bits(a, cpu, lane, k1, reg(bits))?;
+                    simd::materialize_zmm_mask(a, reg(dst), lane.bytes())
+                }
+            }
+            Inst::MaskToBitmask(lane, dst, mask) if width < 64 => {
+                bitmask::to_bits(a, width, lane.bytes(), reg(dst), reg(mask))
+            }
+            Inst::MaskToBitmask(lane, dst, mask) => {
+                let src = if mask.class() == RegClass::Float {
+                    K[reg(mask)]
+                } else {
+                    simd::mask_from_signs(a, cpu, lane.bytes(), reg(mask))?;
+                    k1
+                };
+                opmask::to_bits(a, cpu, lane, reg(dst), src)
             }
             Inst::MaskCompact(lane, expand, dst, x, y) => {
                 simd::compact(a, width, lane, expand, reg(dst), reg(x), reg(y))

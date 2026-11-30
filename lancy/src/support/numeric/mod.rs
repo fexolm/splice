@@ -29,6 +29,8 @@ pub(crate) enum Action {
     AllTrue,
     FirstLanes,
     MaskCount,
+    MaskFromBitmask,
+    MaskToBitmask,
     Widen(bool),
     Narrow,
 }
@@ -54,6 +56,8 @@ impl std::fmt::Display for Action {
             Self::AllTrue => "all",
             Self::FirstLanes => "firstlanes",
             Self::MaskCount => "maskcount",
+            Self::MaskFromBitmask => "maskfrombitmask",
+            Self::MaskToBitmask => "masktobitmask",
             Self::Widen(true) => "widenhi",
             Self::Widen(false) => "widenlo",
             Self::Narrow => "narrow",
@@ -106,6 +110,22 @@ pub(crate) fn evaluate(
                 .filter(|elem| elem[size - 1] & 0x80 != 0)
                 .count();
             out[..4].copy_from_slice(&(active as u32).to_le_bytes());
+        }
+        Action::MaskFromBitmask => {
+            let bits = u64::from_le_bytes(a[..8].try_into().unwrap());
+            let lane_size = output.lane().unwrap().bytes();
+            for (i, elem) in out[..width].chunks_exact_mut(lane_size).enumerate() {
+                if bits >> i & 1 != 0 {
+                    elem.fill(0xff);
+                }
+            }
+        }
+        Action::MaskToBitmask => {
+            let mut bits = 0u64;
+            for (i, elem) in a[..width].chunks_exact(size).enumerate() {
+                bits |= u64::from(elem[size - 1] >> 7) << i;
+            }
+            out[..8].copy_from_slice(&bits.to_le_bytes());
         }
         Action::FirstLanes => {
             let count = (read(&a[..4]) as u32 as i32).max(0) as usize;

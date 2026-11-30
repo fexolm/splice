@@ -223,6 +223,8 @@ unsafe impl Executable for LlvmKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "x86_64")]
+    use splice::std::intrinsics::simd::{Lane, LaneElement, Mask};
     use splice_core::hir::{Constant, ScalarType};
     use splice_core::{BufferArg, BufferKind, Codegen, KernelScalar, Trap};
 
@@ -309,6 +311,70 @@ mod tests {
                 native.call(&[i32::MAX.to_word()], &mut []),
                 Ok(i32::MIN.to_word())
             );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[kernel]
+    fn packed_masks<T: LaneElement>(bits: u64, input: &[T], output: &mut [T]) -> u64 {
+        let input = Lane::<T>::load(input, 0);
+        let zero = Lane::<T>::splat(T::ZERO);
+        Mask::<T>::from_bitmask(bits)
+            .select(input, zero)
+            .store(output, 0);
+        input.simd_ne(zero).to_bitmask()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx512_bitmask_conversion_moves_native_predicates() {
+        use inkwell::targets::FileType;
+        use splice_core::{Mode, Target};
+        use splice_target::Profile;
+
+        let config = Target::from_profile(Profile::Avx512).unwrap();
+        let options = BuildOptions::new(Mode::Release, config);
+        let machine = target::Machine::new(&config);
+        let target = target::machine(&config, false).unwrap();
+        let context = Context::create();
+        for (function, lanes) in [
+            (
+                packed_masks::ir_with_options::<i64>(options)
+                    .unwrap()
+                    .into_inner(),
+                8,
+            ),
+            (
+                packed_masks::ir_with_options::<u8>(options)
+                    .unwrap()
+                    .into_inner(),
+                64,
+            ),
+        ] {
+            let module = build_module(&context, &target, machine, |ctx, m| {
+                lower::populate_function(ctx, m, machine, &function, false).map(drop)
+            })
+            .unwrap();
+
+            let ir = module.print_to_string().to_string();
+            let scalar = format!("i{lanes}");
+            let vector = format!("<{lanes} x i1>");
+            for (from, to) in [(&scalar, &vector), (&vector, &scalar)] {
+                let bitcast = format!("bitcast {from} ");
+                let output = format!(" to {to}");
+                assert!(
+                    ir.lines()
+                        .any(|line| line.contains(&bitcast) && line.ends_with(&output)),
+                    "{from} to {to} in:\n{ir}"
+                );
+            }
+
+            jit::optimize(&module, &target, false).unwrap();
+            let asm = target
+                .write_to_memory_buffer(&module, FileType::Assembly)
+                .unwrap();
+            let asm = std::str::from_utf8(asm.as_slice()).unwrap();
+            assert!(asm.matches("kmov").count() >= 2, "{asm}");
         }
     }
 

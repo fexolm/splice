@@ -174,6 +174,10 @@ impl Rules<'_> {
                 return Inst::Copy(self.dst(), self.input(v));
             }
             Op::Bitcast(to, v) => return self.bitcast(to, v),
+            Op::Checked(op, a, b) => {
+                let signed = self.ty(a).lane().unwrap().signed();
+                return Inst::Checked(op, signed, self.dst(), self.input(a), self.input(b));
+            }
             Op::BoundsCheck(index, length) => {
                 return Inst::Check(self.input(index), self.input(length));
             }
@@ -242,6 +246,7 @@ impl Rules<'_> {
             Op::Simd(Simd::Reduce(kind, v)) => return self.reduce(kind, v),
             Op::Simd(Simd::AnyTrue(v)) => return self.mask_test(v, false),
             Op::Simd(Simd::AllTrue(v)) => return self.mask_test(v, true),
+            Op::Simd(Simd::MaskFromBitmask(..) | Simd::MaskToBitmask(_)) => None,
             Op::Simd(Simd::FirstLanes(..) | Simd::MaskCount(_) | Simd::CompressStore { .. }) => {
                 unreachable!("canonical::expand defines {op:?} before selection")
             }

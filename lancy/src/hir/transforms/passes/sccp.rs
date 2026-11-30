@@ -1,6 +1,7 @@
 use crate::hir::transforms::ControlFlowGraph;
 use crate::hir::{
-    Binary, Block, Function, Lane, Op, Simd, Terminator, Ternary, Type, Unary, Value,
+    Binary, Block, CheckedBinary, Function, Lane, Op, Simd, Terminator, Ternary, Type, Unary,
+    Value,
     ssa::{Edge, Inst},
 };
 use crate::support::numeric::Action;
@@ -111,6 +112,7 @@ enum Transfer {
     Forward(Value),
     Unary(Unary, Lane, Value),
     Binary(Binary, Type, Value, Value),
+    Checked(CheckedBinary, bool, Value, Value),
     IntCast(Lane, Lane, Value),
     Select(Type, Value, Value, Value),
     Varying,
@@ -137,6 +139,7 @@ impl Transfer {
             Op::Bin(kind, a, b) if integer(a).is_some() => {
                 Self::Binary(kind, f.value_type(a), a, b)
             }
+            Op::Checked(kind, a, b) => Self::Checked(kind, integer(a).unwrap().signed(), a, b),
             Op::Cast(to, v) => cast(to, v),
             Op::Bitcast(to, v) => bitcast(to.lane(), v),
             Op::Ternary(Ternary::Select, c, yes, no) => Self::Select(f.value_type(c), c, yes, no),
@@ -148,7 +151,7 @@ impl Transfer {
         match self {
             Self::Constant(_) | Self::Varying => {}
             Self::Forward(v) | Self::Unary(_, _, v) | Self::IntCast(_, _, v) => visit(v),
-            Self::Binary(_, _, a, b) => {
+            Self::Binary(_, _, a, b) | Self::Checked(_, _, a, b) => {
                 visit(a);
                 if a != b {
                     visit(b);
@@ -184,6 +187,15 @@ impl Transfer {
                     _ => Varying,
                 }
             }
+            Self::Checked(kind, signed, a, b) => match (facts[a], facts[b]) {
+                // Only supply a constant if replacing the instruction with
+                // that literal preserves its effect on control flow.
+                (Constant(x), Constant(y)) => kind
+                    .evaluate(signed, x as u64, y as u64)
+                    .map_or(Varying, |value| Constant(value.into())),
+                (Unknown, _) | (_, Unknown) => Unknown,
+                _ => Varying,
+            },
             Self::Select(_, _, yes, no) if yes == no => facts[yes],
             Self::Select(ty, c, yes, no) => match facts[c] {
                 Constant(bits) => facts[if select_truth(ty, bits) { yes } else { no }],

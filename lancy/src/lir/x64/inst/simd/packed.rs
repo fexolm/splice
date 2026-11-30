@@ -184,11 +184,6 @@ impl Vector<'_> {
         mask_from_signs(self.a, self.cpu, size, src)
     }
     fn materialize_mask(&mut self, d: usize, size: usize) -> Result {
-        match size {
-            1 => self.a.vpmovm2b(ZMM[d], k1),
-            2 => self.a.vpmovm2w(ZMM[d], k1),
-            4 => self.a.vpternlogd(ZMM[d].k1().z(), ZMM[d], ZMM[d], 255),
-            _ => self.a.vpternlogq(ZMM[d].k1().z(), ZMM[d], ZMM[d], 255),
-        }
+        materialize_zmm_mask(self.a, d, size)
     }
 }

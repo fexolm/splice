@@ -110,9 +110,9 @@ impl ScalarType {
     }
 
     /// Whether the type is the element of a `Lane`: a
-    /// number other than `u64` and `usize`.
+    /// number other than `usize`.
     pub const fn is_lane(self) -> bool {
-        self.is_number() && !matches!(self, Self::U64 | Self::Index)
+        self.is_number() && !matches!(self, Self::Index)
     }
 
     /// The integer type of the same width and signedness a code generator

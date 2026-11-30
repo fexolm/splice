@@ -1,0 +1,87 @@
+# Bit zero selects lane zero, and only selected lanes touch the output.
+fn main(bits:u64 out:ptr) -> i32
+  active = maskfrombitmask u64 bits
+  data = iota u64
+  maskedstore out - active data
+  zero = const 0
+  ret zero
+@source check: = maskfrombitmask u64
+@isel check: mask.from_bitmask
+@aarch64-isel check: libarg u64 0
+@aarch64-isel check: libcall maskfrombitmask u64 vec.u64
+@aarch64-isel check: libresult vec.u64
+@run 2 -> 0 | aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa | aa aa aa aa aa aa aa aa 01 00 00 00 00 00 00 00
+@run 0x8000000000000001 -> 0 | aa aa aa aa aa aa aa aa | 00 00 00 00 00 00 00 00
+@run 0 -> 0 | aa | aa
+---
+# Export observes sign bits, including for vectors that are not all-ones masks.
+fn main(raw:u64) -> u64
+  indices = iota u64
+  positive = literal u64 1
+  ones = splat positive
+  second = eq indices ones
+  raw_values = splat raw
+  lanes = select second raw_values ones
+  bits = masktobitmask lanes
+  ret bits
+@source check: = masktobitmask
+@isel check: mask.to_bitmask
+@aarch64-isel check: libarg vec.u64 0
+@aarch64-isel check: libcall masktobitmask vec.u64 u64
+@aarch64-isel check: libresult u64
+@run 0x8000000000000000 -> 2
+@run 1 -> 0
+@run 0 -> 0
+---
+# An independent comparison supplies the packed byte predicate.
+fn main(flags:vec.u8) -> u64
+  zero = literal u8 0
+  zeros = splat zero
+  active = ne flags zeros
+  bits = masktobitmask active
+  ret bits
+@source check: = masktobitmask
+@run vec.u8[0] -> 0
+---
+# The byte input accepts all 64 bits at full width.
+fn main(bits:u64) -> vec.u8
+  active = maskfrombitmask u8 bits
+  ret active
+@source check: = maskfrombitmask u8
+@run 0x5555555555555555 -> vec.u8[255 0]
+@run 0 -> vec.u8[0]
+@run 0xffffffffffffffff -> vec.u8[255]
+---
+# High bits must be clear before a native predicate test.
+fn main(bits:u64) -> i32
+  active = maskfrombitmask u64 bits
+  any = any active
+  br any some() | empty()
+block some()
+  yes = const 17
+  ret yes
+block empty()
+  no = const 23
+  ret no
+@source check: = maskfrombitmask u64
+@run 0 -> 23
+@run 1 -> 17
+@run 0x100 -> 23
+@run 0x101 -> 17
+---
+# Positive words may have the sign of their low byte set; pack the word signs.
+fn main(words:vec.u16) -> u64
+  bits = masktobitmask words
+  width = lanes u16
+  length = cast u64 width
+  one = literal u64 1
+  top = shl one length
+  valid = sub top one
+  pattern = literal u64 0x33333333
+  expected = and pattern valid
+  difference = xor bits expected
+  ret difference
+@source check: = masktobitmask
+@isel regex: EXPORT=mask\.to_bitmask|fallback\.vec\.u16\.masktobitmask
+@isel check: $EXPORT
+@run vec.u16[32768 33023 255 32767] -> 0

@@ -6,7 +6,7 @@ mod names;
 pub(super) mod simd;
 pub(super) use super::abi::SCRATCH;
 use super::abi::{MASKS, Machine, gprs, vectors};
-use crate::hir::{Binary, Lane, RustFunction, Scale, Type};
+use crate::hir::{Binary, CheckedBinary, Lane, RustFunction, Scale, Type};
 use crate::support::numeric::Action;
 use crate::support::slotmap::DenseMap;
 use crate::{
@@ -157,6 +157,8 @@ pub(super) enum Inst {
     Imm(VReg, i32),
     Copy(VReg, VReg),
     Alu(Alu, Int, VReg, VReg, Rhs),
+    /// Keep the arithmetic and its conditional trap in one scheduled instruction.
+    Checked(CheckedBinary, Int, VReg, VReg, Rhs),
     Shift {
         op: Shift,
         int: Int,
@@ -241,6 +243,8 @@ pub(super) enum Inst {
     /// The predicate of the first `count` of `lanes` lanes: dst, count, temp.
     MaskPrefix(u8, VReg, VReg, VReg),
     MaskCount(VReg, VReg),
+    MaskFromBitmask(Lane, VReg, VReg),
+    MaskToBitmask(Lane, VReg, VReg),
     MaskCompact(Lane, bool, VReg, VReg, VReg),
     CompactLookup(bool, VReg, VReg, VReg, VReg),
     /// Store the `mask` lanes of `data` packed at `base`, at most `limit`.
@@ -368,6 +372,49 @@ impl Details {
     }
 }
 
+impl Inst {
+    /// Whether all of this instruction's SIMD operands support high registers
+    /// at 512 bits. The lower palette remains available for other encodings.
+    pub(super) fn supports_upper_vectors(self, cpu: super::Cpu, details: &Details) -> bool {
+        match self {
+            Self::Native(id) => details.natives[id].native.supports_upper_vectors(),
+            Self::LoadArg { ty, .. }
+            | Self::Load(ty, ..)
+            | Self::Store(ty, ..)
+            | Self::DebugStore(ty, ..)
+            | Self::StoreArg(_, ty, _) => matches!(ty, Type::Vector(_)),
+            Self::Masked(id) => {
+                let access = &details.masked[id];
+                simd::evex_masked_memory(
+                    cpu,
+                    access.ty.lane().unwrap().bytes(),
+                    access.index.is_some(),
+                )
+            }
+            Self::Copy(..)
+            | Self::SelectVector { .. }
+            | Self::Call { .. }
+            | Self::Ret(_)
+            | Self::Iota(..)
+            | Self::SplatLiteral(..)
+            | Self::PackedMemory(..)
+            | Self::BroadcastMemory(..)
+            | Self::ShiftDwords(..)
+            | Self::VectorShiftImm(..)
+            | Self::PairedShuffle(..)
+            | Self::BranchAny(..)
+            | Self::BranchAll(..)
+            | Self::CheckMask(..)
+            | Self::AnyMask(..)
+            | Self::SelectMask(..)
+            | Self::MaskCompare(..)
+            | Self::MaskCompact(..)
+            | Self::CompactStore { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 impl TargetInst for Inst {
     type Machine = Machine;
     type Details = Details;
@@ -407,7 +454,12 @@ impl TargetInst for Inst {
             Self::BitMove(_, _, d, a) => out.extend([O::reg_use(a), O::reg_def(d)]),
             Self::Imm(d, _) => out.push(O::reg_def(d)),
             Self::Copy(d, a) => out.extend([O::reg_use(a), O::reg_reuse_def(d, 0)]),
-            Self::Alu(_, _, d, a, b) => {
+            Self::Checked(CheckedBinary::Mul, Int { signed: false, .. }, d, a, b) => {
+                out.push(O::reg_fixed_use(a, AX));
+                b.operands(out);
+                out.push(O::reg_fixed_def(d, AX));
+            }
+            Self::Alu(_, _, d, a, b) | Self::Checked(_, _, d, a, b) => {
                 out.push(O::reg_use(a));
                 b.operands(out);
                 out.push(O::reg_reuse_def(d, 0));
@@ -523,7 +575,11 @@ impl TargetInst for Inst {
             | Self::MaskCompact(_, _, d, x, y) => {
                 out.extend([O::reg_use(x), O::reg_use(y), O::reg_def(d)]);
             }
-            Self::MaskNot(_, d, x) | Self::AllMask(_, d, x) | Self::MaskCount(d, x) => {
+            Self::MaskNot(_, d, x)
+            | Self::AllMask(_, d, x)
+            | Self::MaskCount(d, x)
+            | Self::MaskFromBitmask(_, d, x)
+            | Self::MaskToBitmask(_, d, x) => {
                 out.extend([O::reg_use(x), O::reg_def(d)]);
             }
             Self::MaskPrefix(_, d, count, temp) => {
@@ -612,7 +668,7 @@ impl TargetInst for Inst {
         // A wider value in a preserved vector register loses its upper lanes.
         let wide = machine.register_bytes > 16;
         let callee = || {
-            let mut regs = abi.volatile | MASKS | abi.volatile_vectors;
+            let mut regs = abi.volatile | MASKS | abi.volatile_vectors | machine.upper_volatile();
             if wide {
                 regs.union_from(abi.saved & vectors(0, 16));
             }
@@ -632,6 +688,9 @@ impl TargetInst for Inst {
             }
             Self::Divide { remainder, .. } => {
                 PRegSet::empty().with(if *remainder { AX } else { DX })
+            }
+            Self::Checked(CheckedBinary::Mul, Int { signed: false, .. }, ..) => {
+                PRegSet::empty().with(DX)
             }
             Self::Convert { from, to, dst, .. } if convert::soft(*from, *to) => {
                 let mut set = gprs(&[0, 1, 2, 8, 9]);
@@ -670,7 +729,7 @@ impl TargetInst for Inst {
         matches!(self, Self::Ret(_))
     }
     fn machine_env(machine: &Machine) -> &'static MachineEnv {
-        machine.abi.env()
+        machine.abi.env(machine.upper_vectors)
     }
     fn spillslot_size(machine: &Machine, class: RegClass) -> usize {
         if class == RegClass::Vector {

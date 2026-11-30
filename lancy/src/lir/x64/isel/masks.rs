@@ -56,6 +56,8 @@ impl Masks {
                     Op::Simd(Simd::AnyTrue(_) | Simd::AllTrue(_)) => {}
                     // A predicate producer, like a comparison; its count is a scalar.
                     Op::Simd(Simd::FirstLanes(..)) if result_is_mask => {}
+                    Op::Simd(Simd::MaskFromBitmask(l, _)) if native_opmask_bitmask(cpu, l) => {}
+                    Op::Simd(Simd::MaskToBitmask(m)) if native_opmask_bitmask(cpu, lane(m)) => {}
                     Op::Simd(Simd::MaskCount(m)) if native_count(cpu, lane(m)) => {}
                     Op::Simd(Simd::CompressStore { mask, value, .. }) => {
                         groups.reject(value);
@@ -185,6 +187,11 @@ pub(super) fn constant_predicate(lane: Lane, bits: u128) -> Option<bool> {
         n if n == mask => Some(true),
         _ => None,
     }
+}
+
+/// KMOV exchanges bits with a k-register at the full vector width.
+pub(super) fn native_opmask_bitmask(cpu: Cpu, lane: Lane) -> bool {
+    cpu.bytes == 64 && simd::mask_lanes(cpu, lane)
 }
 
 /// `kmovw` and `popcnt` count a predicate of at most 16 lanes.

@@ -15,12 +15,34 @@ static DOUBLE: crate::hir::RustFunction = crate::hir::RustFunction {
 
 /// The listing of `text` compiled for `profile`.
 fn listing(text: &str, profile: Profile) -> String {
+    target_listing(text, Target::from_profile(profile).unwrap())
+}
+
+fn target_listing(text: &str, target: Target) -> String {
     let f = crate::hir::text::parse(text, &[&DOUBLE]).unwrap();
-    let target = Target::from_profile(profile).unwrap();
     let code =
         crate::lir::x64::emit::emit(&target, f.verified_module().unwrap(), false, &mut |_| {})
             .unwrap_or_else(|e| panic!("{e:?}"));
     super::disassembly::disassemble(&code.bytes[..code.text_len]).unwrap()
+}
+
+#[test]
+fn unsigned_variable_right_shifts_use_packed_avx_instructions() {
+    let fixture = include_str!("../../../../filetests/passes/packed-logical-shifts.lancy")
+        .lines()
+        .filter(|line| !line.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cases = fixture.split("\n---\n");
+    for mnemonic in ["vpsrlvd", "vpsrlvq"] {
+        let hir = cases.next().unwrap();
+        for profile in [Profile::Avx2, Profile::Avx512] {
+            let code = listing(hir, profile);
+            assert!(code.contains(mnemonic), "{profile:?}: {code}");
+            assert!(!code.contains(" call "), "{profile:?}: {code}");
+        }
+    }
+    assert!(cases.next().is_none());
 }
 
 #[test]
@@ -245,4 +267,166 @@ fn wide_paired_shuffles_permute_in_the_destination_without_a_copy() {
         second[1..],
         ["vpermi2d zmm5,zmm2,zmm3", "vmovaps zmm3,zmm5"]
     );
+}
+
+#[test]
+fn packed_signed_qword_casts_have_no_avx2_call_or_stack_roundtrip() {
+    use crate::lir::Stage;
+    use iced_x86::{Mnemonic, Register};
+
+    let fixture = include_str!("../../../../filetests/passes/packed-qword-casts.lancy");
+    let directions = [("i64", Mnemonic::Vcvtqq2pd), ("f64", Mnemonic::Vcvttpd2qq)];
+    for (case, (from, packed)) in fixture.split("---").zip(directions) {
+        let text = case
+            .lines()
+            .filter(|line| !line.starts_with('@'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let function = crate::hir::text::parse(&text, &[]).unwrap();
+
+        for profile in [Profile::Avx2, Profile::Avx512] {
+            let target = Target::from_profile(profile).unwrap();
+            let mut selection = String::new();
+            let code = crate::lir::x64::emit::emit(
+                &target,
+                function.verified_module().unwrap(),
+                false,
+                &mut |stage| {
+                    if let Stage::Select(listing) = stage {
+                        selection.push_str(&listing());
+                    }
+                },
+            )
+            .unwrap();
+            assert!(
+                selection.contains(&format!("native.vec.{from}.cast")),
+                "{profile:?} {from}:\n{selection}"
+            );
+            let text = &code.bytes[..code.text_len];
+            let instructions: Vec<_> = Decoder::new(64, text, DecoderOptions::NONE)
+                .into_iter()
+                .collect();
+            let code = || super::disassembly::disassemble(text).unwrap();
+            assert!(
+                instructions
+                    .iter()
+                    .all(|inst| !inst.is_invalid() && inst.mnemonic() != Mnemonic::Call),
+                "{profile:?} {from}:\n{}",
+                code()
+            );
+            if profile == Profile::Avx2 {
+                assert!(
+                    instructions.iter().all(|inst| {
+                        !matches!(inst.memory_base(), Register::RSP | Register::RBP)
+                            || inst.memory_size().size() < target.vector_bytes()
+                    }),
+                    "{profile:?} {from}:\n{}",
+                    code()
+                );
+            } else {
+                assert!(
+                    instructions.iter().any(|inst| inst.mnemonic() == packed),
+                    "{profile:?} {from}:\n{}",
+                    code()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_bitmasks_use_native_instructions_without_calls() {
+    let fixture = include_str!("../../../../filetests/passes/packed-bitmasks.lancy");
+    let fixture = fixture.replace("\r\n", "\n");
+    let cases: Vec<_> = fixture
+        .split("\n---\n")
+        .map(|case| {
+            case.lines()
+                .filter(|line| !line.starts_with('@'))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    let [store, signs, comparison, byte_import, any, word_signs] = cases.as_slice() else {
+        panic!("expected six mask fixtures");
+    };
+
+    for (text, instruction) in [
+        (store, "kmovb"),
+        (signs, "kmovb"),
+        (comparison, "kmovq"),
+        (byte_import, "kmovq"),
+        (any, "kmovb"),
+        (word_signs, "kmovd"),
+    ] {
+        let code = listing(text, Profile::Avx512);
+        assert!(code.contains(instruction), "{code}");
+        if text == store {
+            assert!(code.contains("{k"), "{code}");
+        }
+        assert!(!code.contains(" call "), "{code}");
+        assert!(!code.contains("pextr"), "{code}");
+    }
+
+    let target = Target::x86_64(
+        splice_target::X86Features {
+            avx512f: true,
+            ..splice_target::X86Features::V3
+        },
+        64,
+    )
+    .unwrap();
+    let code = target_listing(any, target);
+    assert!(code.contains("kmovw"), "{code}");
+    assert!(!code.contains("kmovb"), "{code}");
+    if target.check_execution().is_ok() {
+        let f = crate::hir::text::parse(any, &[]).unwrap();
+        let kernel = crate::Kernel::compile(&f, &crate::CompileOptions::new(target)).unwrap();
+        for (bits, expected) in [(0, 23), (1, 17), (0x100, 23), (0x101, 17)] {
+            let mut result = [0];
+            kernel.call_packed(&[bits], &mut result).unwrap();
+            assert_eq!(result, [expected]);
+        }
+    }
+
+    let avx2 = Target::x86_64(
+        splice_target::X86Features {
+            bmi2: false,
+            ..splice_target::X86Features::V3
+        },
+        32,
+    )
+    .unwrap();
+    let sse2 = Target::from_profile(Profile::Sse).unwrap();
+    for target in [sse2, avx2] {
+        for (lane, movemask) in [
+            ("u8", "pmovmskb"),
+            ("u16", "pmovmskb"),
+            ("u32", "movmskps"),
+            ("u64", "movmskpd"),
+        ] {
+            let import = format!(
+                "fn main(bits:u64) -> vec.{lane}\n  result = maskfrombitmask {lane} bits\n  ret result\n"
+            );
+            let code = target_listing(&import, target);
+            assert!(!code.contains("pdep"), "{code}");
+            if target == sse2 {
+                assert!(!code.contains("pshufb"), "{code}");
+                assert!(!code.contains("pcmpeqq"), "{code}");
+            } else {
+                assert!(code.contains(" vmovd "), "{code}");
+            }
+            assert!(!code.contains(" call "), "{code}");
+            let export = format!(
+                "fn main(lanes:vec.{lane}) -> u64\n  result = masktobitmask lanes\n  ret result\n"
+            );
+            let code = target_listing(&export, target);
+            assert!(!code.contains("pext"), "{code}");
+            assert!(code.contains(movemask), "{code}");
+            assert!(!code.contains(" call "), "{code}");
+            if lane == "u16" {
+                assert!(code.contains("packsswb"), "{code}");
+            }
+        }
+    }
 }

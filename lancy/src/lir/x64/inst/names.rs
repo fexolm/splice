@@ -66,6 +66,7 @@ impl Named for Inst {
             Self::Imm(_, n) => format!("imm {n}"),
             Self::Copy(..) => "copy".into(),
             Self::Alu(op, t, _, _, arg) => format!("alu.{}.{}{}", int(t), op.name(), rhs(arg)),
+            Self::Checked(op, t, _, _, arg) => format!("{}.{}{}", op.name(), int(t), rhs(arg)),
             Self::Shift {
                 op, int: t, count, ..
             } => format!("{}.{}{}", op.name(), int(t), rhs(count)),
@@ -101,6 +102,8 @@ impl Named for Inst {
             Self::MaskImmediate(_, bits) => format!("mask.imm {bits:#x}"),
             Self::MaskPrefix(..) => "mask.prefix".into(),
             Self::MaskCount(..) => "mask.count".into(),
+            Self::MaskFromBitmask(..) => "mask.from_bitmask".into(),
+            Self::MaskToBitmask(..) => "mask.to_bitmask".into(),
             Self::CompactStore { .. } => "compress.store".into(),
             Self::CompactLookup(expand, ..) => {
                 format!("{}.lookup", which(expand, "expand", "compress"))

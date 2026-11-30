@@ -84,6 +84,14 @@ fn exercise(
     .unwrap();
     let bytes = a.assemble(0).unwrap();
     let mut host_ok = cpu.bytes <= Cpu::host().bytes;
+    if cfg!(windows)
+        && [index, Some(mask), Some(value), dst]
+            .into_iter()
+            .flatten()
+            .any(|r| r >= 16)
+    {
+        host_ok &= is_x86_feature_detected!("avx512vl");
+    }
     let expected = match (index.is_some(), dst.is_some(), size, evex) {
         (true, true, 4, _) if evex || cpu.isa.avx2 => Some(Mnemonic::Vpgatherdd),
         (true, true, 8, _) if evex || cpu.isa.avx2 => Some(Mnemonic::Vpgatherqq),
@@ -254,6 +262,21 @@ fn masked_memory_uses_signed_lane_bits_and_only_available_isa() {
         for lane in [Lane::I8, Lane::I16] {
             exercise(cpu, lane, None, 1, 2, Some(1));
             exercise(cpu, lane, None, 1, 2, None);
+        }
+    }
+}
+
+#[test]
+fn evex_masked_memory_encodes_upper_values_masks_and_indices() {
+    let [_, _, avx512f, avx512bw] = profiles();
+    for mut cpu in [avx512f, avx512bw] {
+        // These registers are volatile under the Windows AVX512VL ABI.
+        cpu.isa.vl = true;
+        for lane in [Lane::I32, Lane::I64] {
+            exercise(cpu, lane, Some(16), 17, 18, Some(19));
+            exercise(cpu, lane, Some(16), 17, 18, None);
+            exercise(cpu, lane, None, 17, 18, Some(19));
+            exercise(cpu, lane, None, 17, 18, None);
         }
     }
 }

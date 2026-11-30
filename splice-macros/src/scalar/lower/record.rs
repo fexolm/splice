@@ -2,7 +2,7 @@
 //! struct parameters, elements of slices of structs, their fields and the
 //! locals bound to them. Only the builder knows a struct's layout, so a
 //! field the macro reads is a register of the type the builder gives it.
-use super::{Binding, Elem, Lower, Scalar, Stage, Value, err};
+use super::{Binding, Elem, Lower, Scalar, Stage, Value, err, ungroup};
 use proc_macro2::TokenStream;
 use syn::{BinOp, Expr, ExprIndex, Member, Result, UnOp};
 
@@ -10,14 +10,6 @@ use syn::{BinOp, Expr, ExprIndex, Member, Result, UnOp};
 enum Root<'e> {
     Binding(&'e syn::ExprPath, bool),
     Element(&'e ExprIndex),
-}
-
-fn ungroup(e: &Expr) -> &Expr {
-    match e {
-        Expr::Paren(x) => ungroup(&x.expr),
-        Expr::Group(x) => ungroup(&x.expr),
-        e => e,
-    }
 }
 
 fn member_name(member: &Member) -> String {

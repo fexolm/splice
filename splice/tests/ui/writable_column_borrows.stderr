@@ -1,0 +1,19 @@
+error[E0499]: cannot borrow `*column` as mutable more than once at a time
+ --> tests/ui/writable_column_borrows.rs:5:18
+  |
+4 |     let first = column.as_mut_slice::<i64>();
+  |                 ------ first mutable borrow occurs here
+5 |     let second = column.as_mut_slice::<i64>();
+  |                  ^^^^^^ second mutable borrow occurs here
+6 |     first[0] = second[0];
+  |     -------- first borrow later used here
+
+error[E0502]: cannot borrow `*column` as mutable because it is also borrowed as immutable
+  --> tests/ui/writable_column_borrows.rs:11:18
+   |
+10 |     let first = column.as_slice::<i64>();
+   |                 ------ immutable borrow occurs here
+11 |     let second = column.as_mut_slice::<i64>();
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+12 |     second[0] = first[0];
+   |                 -------- immutable borrow later used here

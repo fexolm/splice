@@ -25,6 +25,7 @@ impl ValueType {
     }
 }
 
+/// Portable SIMD operations. `ShrVar` takes one unsigned count per lane, modulo the lane's bit width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimdOp {
     ElementWidth,
@@ -41,6 +42,7 @@ pub enum SimdOp {
     Swizzle,
     Count,
     Shr(u32),
+    ShrVar,
     RotateLeft(u32),
     CompressStore(Slice),
     Last,
@@ -83,6 +85,8 @@ pub enum SimdOp {
     MaskOr,
     MaskXor,
     MaskNot,
+    MaskFromBitmask,
+    MaskToBitmask,
     Any,
     All,
     Select,
@@ -113,6 +117,8 @@ pub enum Slot {
     Element,
     /// A vector of the given element.
     Converted(ScalarType),
+    /// A packed SIMD mask: scalar `u64`.
+    Bitmask,
 }
 
 impl Slot {
@@ -126,6 +132,7 @@ impl Slot {
             Self::Bool => ValueType::Scalar(ScalarType::Bool),
             Self::Element => ValueType::Scalar(element),
             Self::Converted(to) => ValueType::Vector(to),
+            Self::Bitmask => ValueType::Scalar(ScalarType::U64),
         }
     }
 }
@@ -136,8 +143,10 @@ pub enum Elements {
     Any,
     I32,
     I32OrU32,
+    I32OrI64,
     Integer,
     Float,
+    U32OrU64,
     /// A conversion to an element of the same width.
     SameWidth(ScalarType),
     /// A conversion to an element of twice the width and the same kind.
@@ -152,8 +161,10 @@ impl Elements {
             Self::Any => true,
             Self::I32 => matches!(e, ScalarType::I32),
             Self::I32OrU32 => matches!(e, ScalarType::I32 | ScalarType::U32),
+            Self::I32OrI64 => matches!(e, ScalarType::I32 | ScalarType::I64),
             Self::Integer => !e.is_float(),
             Self::Float => e.is_float(),
+            Self::U32OrU64 => matches!(e, ScalarType::U32 | ScalarType::U64),
             Self::SameWidth(to) => e.bytes() == to.bytes(),
             Self::Wider(to) => e.bytes() * 2 == to.bytes() && e.is_float() == to.is_float(),
             Self::Narrower(to) => e.bytes() == to.bytes() * 2 && e.is_float() == to.is_float(),
@@ -167,8 +178,10 @@ impl std::fmt::Display for Elements {
             Self::Any => f.write_str("any"),
             Self::I32 => f.write_str("i32"),
             Self::I32OrU32 => f.write_str("i32 or u32"),
+            Self::I32OrI64 => f.write_str("i32 or i64"),
             Self::Integer => f.write_str("integer"),
             Self::Float => f.write_str("floating point"),
+            Self::U32OrU64 => f.write_str("u32 or u64"),
             Self::SameWidth(to) => write!(f, "{}-byte", to.bytes()),
             Self::Wider(to) | Self::Narrower(to) => write!(
                 f,
@@ -236,11 +249,12 @@ impl SimdOp {
             Shuffle(_) => ("shuffle", &[Vector, Vector], Some(Vector), E::I32),
             PrefixSum => ("prefix_sum", &[Vector], Some(Vector), E::I32),
             AlignmentPrefix(_) => ("alignment_prefix", &[Offset], Some(Offset), E::I32),
-            Compress => ("compress", &[Vector, Mask], Some(Vector), E::I32),
+            Compress => ("compress", &[Vector, Mask], Some(Vector), E::I32OrI64),
             Expand => ("expand", &[Vector, Mask, Vector], Some(Vector), E::I32),
             Swizzle => ("swizzle", &[Vector, Vector], Some(Vector), E::I32),
             Count => ("count", &[Mask], Some(Lane), E::Any),
             Shr(_) => ("shr", &[Vector], Some(Vector), E::I32OrU32),
+            ShrVar => ("shr_var", &[Vector, Vector], Some(Vector), E::U32OrU64),
             RotateLeft(_) => ("rotate_left", &[Vector], Some(Vector), E::I32OrU32),
             CompressStore(_) => ("compress_store", &[Offset, Mask, Vector], None, E::I32),
             Last => ("last", &[Vector], Some(Element), E::Any),
@@ -313,6 +327,8 @@ impl SimdOp {
             MaskOr => ("mask_or", &[Mask, Mask], Some(Mask), E::Any),
             MaskXor => ("mask_xor", &[Mask, Mask], Some(Mask), E::Any),
             MaskNot => ("mask_not", &[Mask], Some(Mask), E::Any),
+            MaskFromBitmask => ("mask_from_bitmask", &[Bitmask], Some(Mask), E::Any),
+            MaskToBitmask => ("mask_to_bitmask", &[Mask], Some(Bitmask), E::Any),
             Any => ("any", &[Mask], Some(Bool), E::Any),
             All => ("all", &[Mask], Some(Bool), E::Any),
             Select => ("select", &[Mask, Vector, Vector], Some(Vector), E::Any),

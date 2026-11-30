@@ -6,7 +6,7 @@ use crate::lower::trap;
 use cranelift_codegen::ir::{
     InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, Type, Value,
     condcodes::{FloatCC, IntCC},
-    types::{I8X16, I32, I32X4, I64},
+    types::{I8X16, I16, I16X8, I32, I32X4, I64},
 };
 use cranelift_frontend::{FunctionBuilder, Variable};
 use splice_core::Trap;
@@ -175,7 +175,20 @@ pub(super) fn emit(
         }
         Compress => {
             let slot = vars.scratch(b, m);
-            compress_words(b, m, slot, &inputs[0], &inputs[1], byte_order)
+            compress(b, m, slot, element, &inputs[0], &inputs[1], byte_order)
+        }
+        MaskFromBitmask => mask_from_bitmask(b, m, element, inputs[0][0]),
+        MaskToBitmask => {
+            let (&first, rest) = inputs[0].split_first().expect("at least one SIMD chunk");
+            let mut bits = b.ins().vhigh_bits(I64, first);
+            for (index, &mask) in rest.iter().enumerate() {
+                let part = b.ins().vhigh_bits(I64, mask);
+                let part = b
+                    .ins()
+                    .ishl_imm(part, ((index + 1) * chunk_lanes(element)) as i64);
+                bits = b.ins().bor(bits, part);
+            }
+            vec![bits]
         }
         Count => {
             let mut total = b.ins().iconst(I32, 0);
@@ -352,6 +365,49 @@ fn define(b: &mut FunctionBuilder, vars: &Registers, dst: Option<Reg>, results: 
     }
 }
 
+fn mask_from_bitmask(
+    b: &mut FunctionBuilder,
+    m: Machine,
+    element: ScalarType,
+    bits: Value,
+) -> Vec<Value> {
+    let element = element.index();
+    let ty = chunk_type(element);
+    let lanes = chunk_lanes(element);
+    let lane_bits = element.bits() as usize;
+    let select = lane_constant(b, element, 0, |i| 1 << (i % lane_bits));
+    let zero = lane_constant(b, element, 0, |_| 0);
+    let byte_mask = (ty == I8X16).then(|| lane_constant(b, ScalarType::U16, 0, |_| 0xff));
+    (0..m.chunks())
+        .map(|part| {
+            let bits = if part == 0 {
+                bits
+            } else {
+                b.ins().ushr_imm(bits, (part * lanes) as i64)
+            };
+            let bits = if let Some(byte_mask) = byte_mask {
+                // A byte chunk needs 16 mask bits. Broadcast its low byte to
+                // lanes 0..8 and its high byte to lanes 8..16 by packing them.
+                let word = b.ins().ireduce(I16, bits);
+                let word = b.ins().splat(I16X8, word);
+                let low = b.ins().band(word, byte_mask);
+                let high = b.ins().ushr_imm(word, 8);
+                b.ins().unarrow(low, high)
+            } else {
+                let lane = ty.lane_type();
+                let bits = if lane == I64 {
+                    bits
+                } else {
+                    b.ins().ireduce(lane, bits)
+                };
+                b.ins().splat(ty, bits)
+            };
+            let active = b.ins().band(bits, select);
+            b.ins().icmp(IntCC::NotEqual, active, zero)
+        })
+        .collect()
+}
+
 /// Each CLIF swizzle addresses sixteen bytes. Select the relevant source
 /// chunk for each output lane and OR the zero-filled partial results.
 fn swizzle_words(
@@ -403,22 +459,26 @@ fn shuffle_bytes(b: &mut FunctionBuilder, m: Machine, bytes: Value, selector: Va
     b.ins().swizzle(bytes, selector)
 }
 
-// One pshufb control vector per four-bit comparison mask. The immutable
+// One pshufb control vector per comparison mask. The immutable
 // table has process lifetime, including after the JIT builder has been dropped.
-static COMPACT_BYTES: [[u8; 16]; 16] = shuffle_controls(false);
-static EXPAND_BYTES: [[u8; 16]; 16] = shuffle_controls(true);
+static COMPACT_I32: [[u8; CHUNK_BYTES]; 16] = shuffle_controls(4, false);
+static COMPACT_I64: [[u8; CHUNK_BYTES]; 4] = shuffle_controls(8, false);
+static EXPAND_BYTES: [[u8; CHUNK_BYTES]; 16] = shuffle_controls(4, true);
 
-const fn shuffle_controls(expand: bool) -> [[u8; 16]; 16] {
-    let mut table = [[0x80; 16]; 16];
+const fn shuffle_controls<const MASKS: usize>(
+    element_bytes: usize,
+    expand: bool,
+) -> [[u8; CHUNK_BYTES]; MASKS] {
+    let mut table = [[0x80; CHUNK_BYTES]; MASKS];
     let mut mask = 0;
-    while mask < 16 {
+    while mask < MASKS {
         let mut lane = 0;
         let mut out = 0;
-        while lane < 4 {
+        while lane < CHUNK_BYTES / element_bytes {
             if mask & (1 << lane) != 0 {
                 let mut byte = 0;
-                while byte < 4 {
-                    let input = lane * 4 + byte;
+                while byte < element_bytes {
+                    let input = lane * element_bytes + byte;
                     if expand {
                         table[mask][input] = out as u8;
                     } else {
@@ -467,19 +527,26 @@ fn expand_words(
         .collect()
 }
 
-fn compress_words(
+fn compress(
     b: &mut FunctionBuilder,
     m: Machine,
     slot: StackSlot,
+    element: ScalarType,
     parts: &[Value],
     masks: &[Value],
     order: MemFlags,
 ) -> Vec<Value> {
-    let zero = constant(b, I32X4, &[0; 16]);
+    let ty = chunk_type(element);
+    let zero = constant(b, ty, &[0; CHUNK_BYTES]);
     for i in 0..parts.len() {
-        b.ins().stack_store(zero, slot, (16 * i) as i32);
+        b.ins().stack_store(zero, slot, (CHUNK_BYTES * i) as i32);
     }
-    let table = b.ins().iconst(I64, COMPACT_BYTES.as_ptr() as usize as i64);
+    let table = match element {
+        ScalarType::I32 => COMPACT_I32.as_ptr(),
+        ScalarType::I64 => COMPACT_I64.as_ptr(),
+        _ => unreachable!("verified compress element"),
+    };
+    let table = b.ins().iconst(I64, table as usize as i64);
     let mut dest = b.ins().stack_addr(I64, slot, 0);
     for (&data, &mask) in parts.iter().zip(masks) {
         let bits = b.ins().vhigh_bits(I64, mask);
@@ -488,14 +555,15 @@ fn compress_words(
         let control = b.ins().load(I8X16, MemFlags::new(), ptr, 0);
         let bytes = b.ins().bitcast(I8X16, order, data);
         let compact = shuffle_bytes(b, m, bytes, control);
-        // At most four words per previous chunk precede this 16-byte store.
+        // The full-chunk store fits because the preceding chunks contribute
+        // no more active bytes than their total width.
         b.ins().store(MemFlags::new(), compact, dest, 0);
         let count = b.ins().popcnt(bits);
-        let length = b.ins().ishl_imm(count, 2);
+        let length = b.ins().ishl_imm(count, i64::from(element.bytes().ilog2()));
         dest = b.ins().iadd(dest, length);
     }
     (0..parts.len())
-        .map(|i| b.ins().stack_load(I32X4, slot, (16 * i) as i32))
+        .map(|i| b.ins().stack_load(ty, slot, (CHUNK_BYTES * i) as i32))
         .collect()
 }
 
@@ -581,6 +649,20 @@ fn packed(b: &mut FunctionBuilder, inst: Simd, inputs: &[Vec<Value>], part: usiz
         }),
         Shr(n) if unsigned(inst.element) => b.ins().ushr_imm(arg(0), i64::from(n & 31)),
         Shr(n) => b.ins().sshr_imm(arg(0), i64::from(n & 31)),
+        ShrVar => {
+            // CLIF's vector shift takes one scalar count. A scalar shift
+            // already reduces its count modulo the lane width.
+            let value = arg(0);
+            let counts = arg(1);
+            let mut result = value;
+            for lane in 0..ty.lane_count() as u8 {
+                let value = b.ins().extractlane(value, lane);
+                let count = b.ins().extractlane(counts, lane);
+                let shifted = b.ins().ushr(value, count);
+                result = b.ins().insertlane(result, shifted, lane);
+            }
+            result
+        }
         RotateLeft(n) => {
             let count = n & 31;
             let x = arg(0);

@@ -26,12 +26,16 @@ impl Schedulable for Inst {
             | Self::CompactStore { .. }
             | Self::StoreArg(..) => Ordered(1),
             Self::DynamicLane { checked: true, .. } => Ordered(4),
+            Self::Checked(crate::hir::CheckedBinary::Mul, ..) => Ordered(4),
+            Self::Checked(..) => Ordered(2),
             Self::DynamicLane { .. } | Self::CompactLookup(..) => Compute(5),
             Self::MaskCompare(..)
             | Self::MaskCompact(..)
             | Self::PairedShuffle(..)
             | Self::MaskPrefix(..)
             | Self::MaskCount(..)
+            | Self::MaskFromBitmask(..)
+            | Self::MaskToBitmask(..)
             | Self::AnyMask(..)
             | Self::AllMask(..)
             | Self::SelectMask(_) => Compute(3),
