@@ -638,7 +638,9 @@ impl Emitter<'_> {
                     a.jae(fail)?;
                 }
                 let registers = [reg(dst), reg(value), reg(index)];
-                if lane.bytes() != 4 {
+                if width == 64 && lane.bytes() == 8 && replacement.is_none() {
+                    simd::packed::rearrange::extract_qword(a, lane, registers)
+                } else if lane.bytes() != 4 {
                     // Through a vector of stack below RSP, addressed by lane.
                     let scalar = lane.scalar();
                     let at = ptr(rsp + r10 * lane.bytes() as i32);

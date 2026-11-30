@@ -1,0 +1,35 @@
+# Wrap signed runtime indices while keeping the complete input vector live.
+fn main(values:vec.i64 index:i32 out:ptr) -> vec.i64
+  n = lanes i64
+  one = const 1
+  last = sub n one
+  wrapped = and index last
+  selected = extract values wrapped
+  store out selected
+  ret values
+@source check: = extract
+@isel check: alu.i32.and
+@isel check: extract.i64
+@isel check: store.i64
+@run vec.i64[0x8000000000000001 0x0123456789abcdef] -1 -> vec.i64[0x8000000000000001 0x0123456789abcdef] | aa aa aa aa aa aa aa aa | ef cd ab 89 67 45 23 01
+@run vec.i64[0x8000000000000001 0x0123456789abcdef] -2147483648 -> vec.i64[0x8000000000000001 0x0123456789abcdef] | aa aa aa aa aa aa aa aa | 01 00 00 00 00 00 00 80
+---
+# A checked index must trap before the following store.
+fn main(values:vec.u64 index:i32 out:ptr) -> u64
+  selected = extract values index
+  store out selected
+  ret selected
+@isel check: extract.u64.checked
+@run vec.u64[0xfedcba9876543210] 1 -> 0xfedcba9876543210 | aa aa aa aa aa aa aa aa | 10 32 54 76 98 ba dc fe
+@run vec.u64[0xfedcba9876543210] -1 -> !bounds | aa aa aa aa aa aa aa aa | aa aa aa aa aa aa aa aa
+@run vec.u64[0xfedcba9876543210] 8 -> !bounds | aa aa aa aa aa aa aa aa | aa aa aa aa aa aa aa aa
+---
+# Floating extraction preserves the exact payload and sign and leaves the
+# source intact while extracting into its scalar register class.
+fn main(values:vec.f64 index:i32 out:ptr) -> vec.f64
+  selected = extract values index
+  store out selected
+  ret values
+@isel check: extract.f64.checked
+@run vec.f64[0x7ff8000000001234 0x8000000000000000] 0 -> vec.f64[0x7ff8000000001234 0x8000000000000000] | aa aa aa aa aa aa aa aa | 34 12 00 00 00 00 f8 7f
+@run vec.f64[0x7ff8000000001234 0x8000000000000000] 1 -> vec.f64[0x7ff8000000001234 0x8000000000000000] | aa aa aa aa aa aa aa aa | 00 00 00 00 00 00 00 80
