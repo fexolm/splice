@@ -6,7 +6,7 @@ use crate::{BufferElement, KernelScalar};
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a SIMD lane element",
     label = "not a lane element",
-    note = "lane elements are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `f32` and `f64`"
+    note = "lane elements are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32` and `f64`"
 )]
 pub trait LaneElement: BufferElement + Default + PartialOrd + std::fmt::Debug + 'static {
     /// The element of the lane indices of a vector of this element.
@@ -41,7 +41,7 @@ macro_rules! integer {
         impl LaneInteger for $ty {}
     )*};
 }
-integer!(i8, u8, i16, u16, i32, u32, i64);
+integer!(i8, u8, i16, u16, i32, u32, i64, u64);
 element!(f32, i32, |v: f32| u64::from(v.to_bits()));
 element!(f64, i64, f64::to_bits);
 

@@ -24,6 +24,25 @@ fn listing(text: &str, profile: Profile) -> String {
 }
 
 #[test]
+fn unsigned_variable_right_shifts_use_packed_avx_instructions() {
+    let fixture = include_str!("../../../../filetests/passes/packed-logical-shifts.lancy")
+        .lines()
+        .filter(|line| !line.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut cases = fixture.split("\n---\n");
+    for mnemonic in ["vpsrlvd", "vpsrlvq"] {
+        let hir = cases.next().unwrap();
+        for profile in [Profile::Avx2, Profile::Avx512] {
+            let code = listing(hir, profile);
+            assert!(code.contains(mnemonic), "{profile:?}: {code}");
+            assert!(!code.contains(" call "), "{profile:?}: {code}");
+        }
+    }
+    assert!(cases.next().is_none());
+}
+
+#[test]
 fn avx_code_clears_upper_vector_state_before_host_calls_and_return() {
     use Profile;
     // A Rust call and the numeric fallback (`sin`) both enter host code.

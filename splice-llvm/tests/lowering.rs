@@ -301,3 +301,44 @@ fn i32_gather_keeps_dword_indices_and_native_compaction() {
         assert!(listing.contains(intrinsic), "{target:?}");
     }
 }
+
+#[test]
+fn variable_right_shifts_use_masked_llvm_vector_counts() {
+    use splice_core::hir::{Simd, SimdOp};
+
+    for element in [ScalarType::U32, ScalarType::U64] {
+        let kinds = [false, false, true].map(|writable| BufferKind::new(element, writable));
+        let options = options();
+        let mut b = FunctionBuilder::new(options, Signature::new(&[], ScalarType::I32, &kinds));
+        let zero = b.constant(0usize.into()).unwrap();
+        let op = |op| Simd { element, op };
+        let input = [0, 1].map(|i| {
+            b.simd(op(SimdOp::Load(b.buffer(i).unwrap())), &[zero])
+                .unwrap()
+                .unwrap()
+        });
+        let shifted = b.simd(op(SimdOp::ShrVar), &input).unwrap().unwrap();
+        b.simd(op(SimdOp::Store(b.buffer(2).unwrap())), &[zero, shifted])
+            .unwrap();
+        let result = b.constant(0i32.into()).unwrap();
+        b.ret(result).unwrap();
+
+        let listing = splice_llvm::to_llvm_ir(&b.finish().unwrap(), &options.target).unwrap();
+        let bits = element.bits();
+        let lanes = element.lanes(options.target.vector_bytes());
+        let ty = format!("<{lanes} x i{bits}>");
+        let mask = format!("i{bits} {}", bits - 1);
+        let (count, _) = listing
+            .lines()
+            .filter(|line| line.contains(&mask))
+            .find_map(|line| line.split_once(&format!(" = and {ty} ")))
+            .unwrap_or_else(|| panic!("missing lane-width count mask:\n{listing}"));
+        assert!(
+            listing.lines().any(|line| {
+                line.contains(&format!(" = lshr {ty} "))
+                    && line.ends_with(&format!(", {}", count.trim()))
+            }),
+            "missing vector shift using the masked count:\n{listing}"
+        );
+    }
+}
