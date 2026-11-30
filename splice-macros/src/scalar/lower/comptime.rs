@@ -219,6 +219,7 @@ impl Lower<'_> {
                     | Binding::Context
                     | Binding::Layout
                     | Binding::Aggregate(_)
+                    | Binding::SimdArray(..)
                     | Binding::Record(_),
                 ) => rejected(),
                 Some(Binding::Host(_)) => emit!(#path),

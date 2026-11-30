@@ -81,7 +81,7 @@ pub(super) fn generate(
         let mut ty = param.ty.clone();
         elision.visit_type_mut(&mut ty);
         match param.binding {
-            Binding::Aggregate(_) | Binding::Layout => {
+            Binding::Aggregate(_) | Binding::SimdArray(..) | Binding::Layout => {
                 unreachable!("local used as a formal parameter")
             }
             Binding::Host(_) => host.push((name, ty)),

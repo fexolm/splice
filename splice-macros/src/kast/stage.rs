@@ -123,6 +123,9 @@ impl Pass<'_, '_> {
             return Level::Known;
         };
         let mut value = self.expr(&init.expr, control);
+        if crate::scalar::lower::simd_array::empty_initializer(&local.pat, &init.expr) {
+            value = Level::Runtime;
+        }
         // An aggregate keeps its fields as words of the builder (a tuple
         // struct constructor is a call, deferred anyway).
         if !self.host && matches!(&*init.expr, Expr::Struct(_)) {
@@ -302,6 +305,9 @@ impl Pass<'_, '_> {
             }
             Expr::Tuple(tuple) => self.operands(&tuple.elems, control),
             Expr::Array(array) => self.operands(&array.elems, control),
+            Expr::Repeat(array) => self
+                .expr(&array.expr, control)
+                .max(self.expr(&array.len, control)),
             Expr::Struct(literal) => {
                 let fields = self.operands(literal.fields.iter().map(|field| &field.expr), control);
                 let rest = literal
