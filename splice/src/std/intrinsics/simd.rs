@@ -40,6 +40,7 @@ lane_cast_pair!(i32, u32);
 lane_cast_pair!(i32, f32);
 lane_cast_pair!(u32, f32);
 lane_cast_pair!(i64, f64);
+impl LaneCast<u16> for u8 {}
 lane_cast_pair!(u16, i32);
 lane_cast_pair!(u16, u32);
 lane_cast_pair!(i32, i64);
@@ -212,12 +213,14 @@ impl<T: LaneElement> Lane<T> {
     }
     intrinsic! {
         /// Convert the low half of the lanes to `U` of twice the size.
+        /// Signed integers are sign-extended and unsigned integers are zero-extended.
         pub fn widen_low<U: LaneElement>(self) -> Lane<U>
         where
             T: LaneCast<U>
     }
     intrinsic! {
         /// Convert the high half of the lanes to `U` of twice the size.
+        /// Signed integers are sign-extended and unsigned integers are zero-extended.
         pub fn widen_high<U: LaneElement>(self) -> Lane<U>
         where
             T: LaneCast<U>
