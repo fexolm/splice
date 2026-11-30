@@ -45,6 +45,7 @@ lane_cast_pair!(u16, u32);
 lane_cast_pair!(i32, i64);
 lane_cast_pair!(u32, i64);
 lane_cast_pair!(f32, f64);
+impl LaneCast<u8> for u16 {}
 
 /// Lane elements supported by [`Lane::compress`].
 pub trait LaneCompress: LaneElement {}
@@ -223,6 +224,7 @@ impl<T: LaneElement> Lane<T> {
     }
     intrinsic! {
         /// Convert the lanes of `self`, then of `high`, to `U` of half the size.
+        /// Integer lanes keep only their low bits.
         pub fn narrow<U: LaneElement>(self, high: Self) -> Lane<U>
         where
             T: LaneCast<U>
