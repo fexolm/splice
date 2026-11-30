@@ -414,6 +414,21 @@ impl Shr<u32> for Lane<u32> {
     }
 }
 
+impl Shr for Lane<u32> {
+    type Output = Self;
+    intrinsic! {
+        /// Logical shift by each lane's count modulo 32.
+        fn shr(self, counts: Self) -> Self
+    }
+}
+impl Shr for Lane<u64> {
+    type Output = Self;
+    intrinsic! {
+        /// Logical shift by each lane's count modulo 64.
+        fn shr(self, counts: Self) -> Self
+    }
+}
+
 // `x op= y` is `x = x op y`: a kernel stages the operator's intrinsic.
 impl<T: LaneElement> AddAssign for Lane<T> {
     intrinsic! {

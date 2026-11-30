@@ -338,6 +338,13 @@ impl<'ctx> Body<'_, 'ctx> {
                     "",
                 )?
                 .into(),
+            ShrVar => {
+                // LLVM's shift is poison at or above the lane width.
+                let mask = int_type(self.ctx, e.bits()).const_int(u64::from(e.bits() - 1), false);
+                let mask = self.splat(mask, self.lanes(e))?;
+                let count = ir.build_and(arg(1)?, mask, "")?;
+                ir.build_right_shift(arg(0)?, count, false, "")?.into()
+            }
             Count => self.mask_count(arg(0)?)?.into(),
             Sqrt | MulAdd | ReduceSum => {
                 let x = arg(0)?;
@@ -605,8 +612,8 @@ impl<'ctx> Body<'_, 'ctx> {
             // memory or asserting in-bounds; `memory::lower` checks each use.
             Address::Offset(offset) => unsafe { ir.build_gep(el, data, &[offset], "")? }.into(),
             Address::Indices(indices) => {
-                // Valid slice indices fit in a signed i32. Keep 32-bit VSIB
-                // offsets for x86 gather/scatter. A disabled negative GEP is
+                // Keep 32-bit VSIB offsets for narrow and signed i32
+                // indices in x86 gather/scatter. A disabled negative GEP is
                 // never dereferenced.
                 // A `u32` index can pass `i32::MAX` in a longer slice:
                 // GEP sign-extends, so it takes 64-bit offsets.
@@ -649,7 +656,7 @@ impl<'ctx> Body<'_, 'ctx> {
 
     /// The integer type of the offsets of an indexed access.
     fn index_type(&self, e: ScalarType) -> IntType<'ctx> {
-        if e.index() == ScalarType::I64 {
+        if e.index().bits() == 64 {
             self.ctx.i64_type()
         } else {
             self.ctx.i32_type()

@@ -581,6 +581,20 @@ fn packed(b: &mut FunctionBuilder, inst: Simd, inputs: &[Vec<Value>], part: usiz
         }),
         Shr(n) if unsigned(inst.element) => b.ins().ushr_imm(arg(0), i64::from(n & 31)),
         Shr(n) => b.ins().sshr_imm(arg(0), i64::from(n & 31)),
+        ShrVar => {
+            // CLIF's vector shift takes one scalar count. A scalar shift
+            // already reduces its count modulo the lane width.
+            let value = arg(0);
+            let counts = arg(1);
+            let mut result = value;
+            for lane in 0..ty.lane_count() as u8 {
+                let value = b.ins().extractlane(value, lane);
+                let count = b.ins().extractlane(counts, lane);
+                let shifted = b.ins().ushr(value, count);
+                result = b.ins().insertlane(result, shifted, lane);
+            }
+            result
+        }
         RotateLeft(n) => {
             let count = n & 31;
             let x = arg(0);

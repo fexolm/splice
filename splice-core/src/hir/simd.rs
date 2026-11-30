@@ -25,6 +25,7 @@ impl ValueType {
     }
 }
 
+/// Portable SIMD operations. `ShrVar` takes one unsigned count per lane, modulo the lane's bit width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimdOp {
     ElementWidth,
@@ -41,6 +42,7 @@ pub enum SimdOp {
     Swizzle,
     Count,
     Shr(u32),
+    ShrVar,
     RotateLeft(u32),
     CompressStore(Slice),
     Last,
@@ -138,6 +140,7 @@ pub enum Elements {
     I32OrU32,
     Integer,
     Float,
+    U32OrU64,
     /// A conversion to an element of the same width.
     SameWidth(ScalarType),
     /// A conversion to an element of twice the width and the same kind.
@@ -154,6 +157,7 @@ impl Elements {
             Self::I32OrU32 => matches!(e, ScalarType::I32 | ScalarType::U32),
             Self::Integer => !e.is_float(),
             Self::Float => e.is_float(),
+            Self::U32OrU64 => matches!(e, ScalarType::U32 | ScalarType::U64),
             Self::SameWidth(to) => e.bytes() == to.bytes(),
             Self::Wider(to) => e.bytes() * 2 == to.bytes() && e.is_float() == to.is_float(),
             Self::Narrower(to) => e.bytes() == to.bytes() * 2 && e.is_float() == to.is_float(),
@@ -169,6 +173,7 @@ impl std::fmt::Display for Elements {
             Self::I32OrU32 => f.write_str("i32 or u32"),
             Self::Integer => f.write_str("integer"),
             Self::Float => f.write_str("floating point"),
+            Self::U32OrU64 => f.write_str("u32 or u64"),
             Self::SameWidth(to) => write!(f, "{}-byte", to.bytes()),
             Self::Wider(to) | Self::Narrower(to) => write!(
                 f,
@@ -241,6 +246,7 @@ impl SimdOp {
             Swizzle => ("swizzle", &[Vector, Vector], Some(Vector), E::I32),
             Count => ("count", &[Mask], Some(Lane), E::Any),
             Shr(_) => ("shr", &[Vector], Some(Vector), E::I32OrU32),
+            ShrVar => ("shr_var", &[Vector, Vector], Some(Vector), E::U32OrU64),
             RotateLeft(_) => ("rotate_left", &[Vector], Some(Vector), E::I32OrU32),
             CompressStore(_) => ("compress_store", &[Offset, Mask, Vector], None, E::I32),
             Last => ("last", &[Vector], Some(Element), E::Any),
