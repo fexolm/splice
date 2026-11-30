@@ -206,7 +206,7 @@ pub(super) fn expand(
             emit!(#id)
         });
         let decl = match formal {
-            Binding::Aggregate(_) | Binding::Word(_) | Binding::Layout => {
+            Binding::Aggregate(_) | Binding::SimdArray(..) | Binding::Word(_) | Binding::Layout => {
                 unreachable!("local used as a formal parameter")
             }
             Binding::Host(_) => {
@@ -790,6 +790,7 @@ fn stage_param(binding: Binding) -> crate::kast::Param {
         Binding::Columns
         | Binding::Context
         | Binding::Aggregate(_)
+        | Binding::SimdArray(..)
         | Binding::Layout
         | Binding::Record(_) => Param::Object,
     }
