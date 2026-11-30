@@ -211,6 +211,56 @@ fn unsigned_lanes_compare_shift_and_narrow_across_backends() {
 }
 
 #[kernel]
+fn narrow_u16_to_u8(low: &[u16], high: &[u16], output: &mut [u8]) {
+    let low = Lane::<u16>::load(low, 0);
+    let high = Lane::<u16>::load(high, 0);
+    low.narrow::<u8>(high).store(output, 1);
+}
+
+#[test]
+fn unsigned_narrow_truncates_and_concatenates_both_vectors() {
+    fn check<B: Codegen<Output: Executable>>(options: splice::BuildOptions) {
+        let ir = narrow_u16_to_u8::ir_with_options(options).unwrap();
+        assert!(splice_testkit::simd_ops(&ir).contains(&Simd {
+            element: ScalarType::U16,
+            op: SimdOp::Narrow(ScalarType::U8),
+        }));
+
+        let n = options.target.vector_bytes() / size_of::<u16>();
+        let edges = [0, 0xff, 0x100, 0x8000, 0xffff];
+        let low: Vec<u16> = (0..n)
+            .map(|i| edges.get(i).copied().unwrap_or(0x8100 | i as u16))
+            .collect();
+        let high: Vec<u16> = (0..n).map(|i| 0x43a0 + i as u16).collect();
+        let mut expected = vec![0x6b];
+        expected.extend(low.iter().chain(&high).map(|&value| value as u8));
+        expected.push(0x6b);
+
+        for kernel in [
+            narrow_u16_to_u8::build_with_options::<B>(options, narrow_u16_to_u8::BuildArgs {})
+                .unwrap(),
+            B::compile(&ir).unwrap(),
+        ] {
+            let mut output = vec![0x6b; expected.len()];
+            assert_eq!(
+                kernel.call(narrow_u16_to_u8::CallArgs {
+                    low: &low,
+                    high: &high,
+                    output: &mut output,
+                }),
+                Ok(())
+            );
+            assert_eq!(output, expected);
+        }
+    }
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
+
+#[kernel]
 fn unsigned_indexed_load(input: &[u32], index: &[u32], out: &mut [u32], count: i32) -> i32 {
     let active = Lane::<u32>::first_n(count as usize);
     Lane::gather_select(input, active, Lane::load(index, 0), Lane::<u32>::splat(9)).store(out, 0);
