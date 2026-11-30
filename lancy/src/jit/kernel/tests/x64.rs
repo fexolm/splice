@@ -90,7 +90,9 @@ fn outlined_vector_pressure_preserves_windows_xmm_registers_on_normal_and_trappi
     use splice_target::CallingConvention;
     use std::sync::Arc;
 
-    const VECTORS: usize = 20;
+    // Exceed both the low and expanded register pools so the sum still
+    // exercises every nonvolatile Windows XMM register.
+    const VECTORS: usize = 36;
     let lanes = crate::test_target::width() / 8;
     let params = [Type::Ptr, Type::Ptr, Type::I32];
     let mut leaf = Function::new(&params, Type::I32);

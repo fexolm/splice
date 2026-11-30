@@ -39,6 +39,10 @@ impl<I: TargetInst> Function<I> {
         &self.machine
     }
 
+    pub(super) fn machine_mut(&mut self) -> &mut I::Machine {
+        &mut self.machine
+    }
+
     pub(super) fn details(&self) -> &I::Details {
         &self.details
     }

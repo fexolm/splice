@@ -699,11 +699,17 @@ impl Emitter<'_> {
             Inst::SplatLiteral(_, 0, dst) => {
                 // Zeroing idioms break the dependency on the old value; the
                 // VEX form also clears the upper bits of a wider register.
-                let x = simd::XMM[reg(dst)];
-                if width == 16 {
-                    a.pxor(x, x)
+                let dst = reg(dst);
+                if dst < XMM.len() {
+                    let x = XMM[dst];
+                    if width == 16 {
+                        a.pxor(x, x)
+                    } else {
+                        a.vpxor(x, x, x)
+                    }
                 } else {
-                    a.vpxor(x, x, x)
+                    let z = ZMM[dst];
+                    a.vpxord(z, z, z)
                 }
             }
             Inst::SplatLiteral(l, bits, dst) => {

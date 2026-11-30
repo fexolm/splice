@@ -18,9 +18,10 @@ pub(in crate::lir::x64) const YMM: [AsmRegisterYmm; 16] = [
     ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm7, ymm8, ymm9, ymm10, ymm11, ymm12, ymm13, ymm14,
     ymm15,
 ];
-pub(in crate::lir::x64) const ZMM: [AsmRegisterZmm; 16] = [
+pub(in crate::lir::x64) const ZMM: [AsmRegisterZmm; 32] = [
     zmm0, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11, zmm12, zmm13, zmm14,
-    zmm15,
+    zmm15, zmm16, zmm17, zmm18, zmm19, zmm20, zmm21, zmm22, zmm23, zmm24, zmm25, zmm26, zmm27,
+    zmm28, zmm29, zmm30, zmm31,
 ];
 pub(in crate::lir::x64) const K: [AsmRegisterK; 8] = [k0, k1, k2, k3, k4, k5, k6, k7];
 
@@ -66,6 +67,70 @@ pub(in crate::lir::x64) struct Native {
 }
 
 impl Native {
+    pub(in crate::lir::x64) fn supports_upper_vectors(self) -> bool {
+        use packed::{Recipe, float, integer, rearrange};
+        if self.bytes != 64 {
+            return false;
+        }
+        match self.recipe {
+            // All operands of these recipes use their full-width form.
+            Some(Recipe::Float(rule)) => matches!(
+                rule,
+                float::Rule::Sign(_)
+                    | float::Rule::CopySign
+                    | float::Rule::Class(_)
+                    | float::Rule::Compare(..)
+                    | float::Rule::Convert
+                    | float::Rule::Recip
+                    | float::Rule::Fract
+                    | float::Rule::Round
+                    | float::Rule::MinMax(_)
+            ),
+            Some(Recipe::Int(rule)) => matches!(
+                rule,
+                integer::Rule::Neg
+                    | integer::Rule::Abs
+                    | integer::Rule::Mul
+                    | integer::Rule::Shift(_)
+                    | integer::Rule::Ctz
+                    | integer::Rule::BitSelect
+                    | integer::Rule::Saturate(_)
+            ),
+            Some(Recipe::Rearrange(rearrange::Rule::Shuffle)) => true,
+            // Other rearrangements use XMM/YMM operands, and the split
+            // recipes lower smaller AVX2 halves into those registers.
+            Some(_) => false,
+            None => match self.action {
+                // The manual AVX10 encoder currently supports only 0..15.
+                Action::Cast => false,
+                Action::Splat => !matches!(self.input, Type::F32 | Type::F64),
+                Action::Binary(op) => {
+                    let lane = self.input.lane().unwrap();
+                    lanewise::Lanewise::of(op, lane).is_some()
+                        || matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge)
+                        || lane == Lane::F16 && matches!(op, B::Add | B::Sub | B::Mul | B::Div)
+                }
+                Action::Unary(
+                    Unary::Not
+                    | Unary::Abs
+                    | Unary::Popcnt
+                    | Unary::LeadingZeros
+                    | Unary::Floor
+                    | Unary::Ceil
+                    | Unary::Trunc
+                    | Unary::Nearest
+                    | Unary::Sqrt,
+                )
+                | Action::Ternary(Ternary::Select | Ternary::MulAdd)
+                | Action::AnyTrue
+                | Action::AllTrue
+                | Action::Compress
+                | Action::Expand => true,
+                _ => false,
+            },
+        }
+    }
+
     pub(crate) fn temporaries(self) -> usize {
         self.recipe.map_or(0, |r| {
             r.temporaries(self.action, self.input, self.output, self.cpu)
