@@ -1,6 +1,6 @@
 use crate::lir::x64::Cpu;
 use crate::{
-    hir::{Binary as B, Type, Unary},
+    hir::{Binary as B, Lane, Type, Unary},
     lir::x64::inst::simd::packed::float::Rule,
     support::numeric::Action,
 };
@@ -23,6 +23,15 @@ impl Rule {
                 && (!e.float() || c.isa.avx10 < 2)
             {
                 return Some(Self::Convert);
+            }
+            // AVX10 has its own qword conversion encodings. This recipe
+            // fills the gap for AVX2's 256-bit vectors.
+            if c.bytes == 32
+                && c.isa.avx2
+                && c.isa.avx10 == 0
+                && matches!((e, to), (Lane::I64, Lane::F64) | (Lane::F64, Lane::I64))
+            {
+                return Some(Self::Avx2QwordConvert);
             }
         }
         if !e.float() {

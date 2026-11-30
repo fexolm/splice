@@ -1,0 +1,27 @@
+# Round positive and negative ties once, with the input still live.
+fn main(input:vec.i64) -> vec.i64
+  converted = cast vec.f64 input
+  bits = bitcast vec.i64 converted
+  result = xor bits input
+  ret result
+@opt check: cast vec.f64
+@opt check: = xor
+@run vec.i64[0x0020000000000001 0xffdffffffffffffd] -> vec.i64[0x4360000000000001 0x3c9fffffffffffff]
+@run vec.i64[0x7fffffffffffffff 0x8000000000000000] -> vec.i64[0x3c1fffffffffffff 0x43e0000000000000]
+@run vec.i64[0x1234567890abcdef 0xedcba9876f543211] -> vec.i64[0x5186622ee83b6621 0x2e799dd117c499df]
+@run vec.i64[0x8000000000000200 0x8000000000000201] -> vec.i64[0x43e0000000000200 0x43dffffffffffdfe]
+---
+# Distinguish the negative sentinel, positive saturation, and NaN.
+fn main(input:vec.f64) -> vec.i64
+  converted = cast vec.i64 input
+  bits = bitcast vec.i64 input
+  result = xor bits converted
+  ret result
+@opt check: cast vec.i64
+@opt check: = xor
+@run vec.f64[0x7ff8000000000011 0xfff0000000000022] -> vec.i64[0x7ff8000000000011 0xfff0000000000022]
+@run vec.f64[0x7ff0000000000000 0xfff0000000000000] -> vec.i64[0x000fffffffffffff 0x7ff0000000000000]
+@run vec.f64[0x43e0000000000000 0xc3e0000000000000] -> vec.i64[0x3c1fffffffffffff 0x43e0000000000000]
+@run vec.f64[0x43dfffffffffffff 0xc3dfffffffffffff] -> vec.i64[0x3c200000000003ff 0x43dffffffffffbff]
+@run vec.f64[0x43e0000000000001 0xc3e0000000000001] -> vec.i64[0x3c1ffffffffffffe 0x43e0000000000001]
+@run vec.f64[0x3ffe666666666666 0xbffe666666666666] -> vec.i64[0x3ffe666666666667 0x4001999999999999]

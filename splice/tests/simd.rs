@@ -1817,3 +1817,102 @@ fn float_to_integer_lanes_saturate_and_send_nan_to_zero() {
         }
     }
 }
+
+#[kernel]
+fn signed_qword_casts(ints: &[i64], floats: &[f64], as_ints: &mut [i64], as_floats: &mut [f64]) {
+    let width = Lane::<i64>::element_width();
+    let mut offset = 0;
+    while offset < ints.len() {
+        let ints_lane = Lane::load(ints, offset);
+        let floats_lane = Lane::load(floats, offset);
+        ints_lane.cast::<f64>().store(as_floats, offset);
+        floats_lane.cast::<i64>().store(as_ints, offset);
+        // Keep both inputs live across their casts.
+        ints_lane.store(as_ints, ints.len() + offset);
+        floats_lane.store(as_floats, ints.len() + offset);
+        offset += width;
+    }
+}
+
+#[test]
+fn signed_qword_lane_casts_round_saturate_and_preserve_live_inputs() {
+    let int_edges = [
+        0,
+        i64::MIN,
+        i64::MAX,
+        i64::MIN + 511,
+        i64::MIN + 512,
+        i64::MIN + 513,
+        (1 << 53) + 1,
+        (1 << 53) + 3,
+        -((1 << 53) + 1),
+        -((1 << 53) + 3),
+        0x1234_5678_90ab_cdef,
+        -0x1234_5678_90ab_cdef,
+    ];
+    let float_edges = [
+        0x7ff8_0000_0000_0011,
+        0xfff0_0000_0000_0022,
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x43df_ffff_ffff_ffff,
+        0x43e0_0000_0000_0000,
+        0x43e0_0000_0000_0001,
+        0xc3df_ffff_ffff_ffff,
+        0xc3e0_0000_0000_0000,
+        0xc3e0_0000_0000_0001,
+        0.0f64.to_bits(),
+        (-0.0f64).to_bits(),
+        1,
+        1.9f64.to_bits(),
+        (-1.9f64).to_bits(),
+    ];
+    let width = splice::Target::host().unwrap().vector_bytes() / size_of::<i64>();
+    let rows = float_edges.len().div_ceil(width) * width;
+    let ints: Vec<_> = int_edges.into_iter().cycle().take(rows).collect();
+    let floats: Vec<_> = float_edges
+        .into_iter()
+        .cycle()
+        .take(rows)
+        .map(f64::from_bits)
+        .collect();
+    let expected_ints: Vec<_> = floats
+        .iter()
+        .map(|&x| x as i64)
+        .chain(ints.iter().copied())
+        .collect();
+    let expected_floats: Vec<_> = ints
+        .iter()
+        .map(|&x| (x as f64).to_bits())
+        .chain(floats.iter().map(|x| x.to_bits()))
+        .collect();
+
+    for mode in [splice::Mode::Release, splice::Mode::Debug] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        let ir = signed_qword_casts::ir_with_options(options).unwrap();
+        let mut compiled = Vec::new();
+        splice_testkit::each_backend!(B => kernels(
+            &mut compiled,
+            signed_qword_casts::build_with_options::<B>(options, signed_qword_casts::BuildArgs {}),
+            B::compile(&ir),
+        ));
+        for kernel in &compiled {
+            let mut as_ints = vec![0; rows * 2];
+            let mut as_floats = vec![0.0; rows * 2];
+            kernel
+                .call(
+                    &[],
+                    &mut [
+                        BufferArg::read(&ints),
+                        BufferArg::read(&floats),
+                        BufferArg::write(&mut as_ints),
+                        BufferArg::write(&mut as_floats),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(as_ints, expected_ints);
+            let bits: Vec<_> = as_floats.into_iter().map(f64::to_bits).collect();
+            assert_eq!(bits, expected_floats);
+        }
+    }
+}
