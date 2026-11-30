@@ -123,6 +123,7 @@ impl Arrangement {
 pub(crate) enum ShiftKind {
     Lsl = 0,
     Lsr = 1,
+    Asr = 2,
     Ror = 3,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -350,6 +350,11 @@ impl Named for Inst {
                 .arrangement(arr)
                 .word(format!("imm={count}")),
             Self::Check(..) => Words::new("bounds"),
+            Self::Checked(op, signed, ..) => Words::new(&format!(
+                "{}.{}",
+                op.name(),
+                if signed { "i64" } else { "u64" }
+            )),
             Self::TrapIf(_, trap) => Words::new("trap_if").word(trap_name(trap)),
             Self::Trap(trap) => Words::new("trap").word(trap_name(trap)),
             Self::Offset(scale, ..) => Words::new("offset").word(1 << scale as u8),

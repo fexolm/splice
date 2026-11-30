@@ -50,6 +50,8 @@ pub enum Op {
     Copy(Value),
     /// An element-wise binary operation.
     Bin(Binary, Value, Value),
+    /// A scalar machine-word integer operation that traps on overflow.
+    Checked(CheckedBinary, Value, Value),
     /// Trap if the unsigned index is at least the unsigned length.
     BoundsCheck(Value, Value),
     /// Stop with the trap if the i32 condition is nonzero.
@@ -87,6 +89,44 @@ pub enum Op {
     RustCall(&'static RustFunction, [Value; 4]),
     /// A call to the Rust global allocator. Its result is the native pointer.
     HeapCall(HeapCall, [Value; 4]),
+}
+
+/// The operation performed by an [`Op::Checked`] instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckedBinary {
+    /// Addition.
+    Add,
+    /// Subtraction.
+    Sub,
+    /// Multiplication.
+    Mul,
+}
+
+impl CheckedBinary {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Add => "checked_add",
+            Self::Sub => "checked_sub",
+            Self::Mul => "checked_mul",
+        }
+    }
+
+    pub(crate) fn evaluate(self, signed: bool, a: u64, b: u64) -> Option<u64> {
+        if signed {
+            let (a, b) = (a as i64, b as i64);
+            return match self {
+                Self::Add => a.checked_add(b),
+                Self::Sub => a.checked_sub(b),
+                Self::Mul => a.checked_mul(b),
+            }
+            .map(|n| n as u64);
+        }
+        match self {
+            Self::Add => a.checked_add(b),
+            Self::Sub => a.checked_sub(b),
+            Self::Mul => a.checked_mul(b),
+        }
+    }
 }
 
 /// The operation performed by an `Op::Bin` instruction.
@@ -212,6 +252,7 @@ impl Op {
                 }
             }
             Self::Bin(_, a, b)
+            | Self::Checked(_, a, b)
             | Self::PtrOffset(a, b, _)
             | Self::PtrOffsetWide(a, b, _)
             | Self::Store(a, b)

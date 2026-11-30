@@ -6,7 +6,7 @@ mod names;
 pub(super) mod simd;
 pub(super) use super::abi::SCRATCH;
 use super::abi::{MASKS, Machine, gprs, vectors};
-use crate::hir::{Binary, Lane, RustFunction, Scale, Type};
+use crate::hir::{Binary, CheckedBinary, Lane, RustFunction, Scale, Type};
 use crate::support::numeric::Action;
 use crate::support::slotmap::DenseMap;
 use crate::{
@@ -157,6 +157,8 @@ pub(super) enum Inst {
     Imm(VReg, i32),
     Copy(VReg, VReg),
     Alu(Alu, Int, VReg, VReg, Rhs),
+    /// Keep the arithmetic and its conditional trap in one scheduled instruction.
+    Checked(CheckedBinary, Int, VReg, VReg, Rhs),
     Shift {
         op: Shift,
         int: Int,
@@ -407,7 +409,12 @@ impl TargetInst for Inst {
             Self::BitMove(_, _, d, a) => out.extend([O::reg_use(a), O::reg_def(d)]),
             Self::Imm(d, _) => out.push(O::reg_def(d)),
             Self::Copy(d, a) => out.extend([O::reg_use(a), O::reg_reuse_def(d, 0)]),
-            Self::Alu(_, _, d, a, b) => {
+            Self::Checked(CheckedBinary::Mul, Int { signed: false, .. }, d, a, b) => {
+                out.push(O::reg_fixed_use(a, AX));
+                b.operands(out);
+                out.push(O::reg_fixed_def(d, AX));
+            }
+            Self::Alu(_, _, d, a, b) | Self::Checked(_, _, d, a, b) => {
                 out.push(O::reg_use(a));
                 b.operands(out);
                 out.push(O::reg_reuse_def(d, 0));
@@ -632,6 +639,9 @@ impl TargetInst for Inst {
             }
             Self::Divide { remainder, .. } => {
                 PRegSet::empty().with(if *remainder { AX } else { DX })
+            }
+            Self::Checked(CheckedBinary::Mul, Int { signed: false, .. }, ..) => {
+                PRegSet::empty().with(DX)
             }
             Self::Convert { from, to, dst, .. } if convert::soft(*from, *to) => {
                 let mut set = gprs(&[0, 1, 2, 8, 9]);

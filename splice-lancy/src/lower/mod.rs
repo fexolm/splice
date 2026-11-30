@@ -741,6 +741,15 @@ impl Builder {
         let (a, b) = (self.read(lhs), self.read(rhs));
         let kind = binary(op);
         match op {
+            Binary::CheckedAdd | Binary::CheckedSub | Binary::CheckedMul if ty.bits() == 64 => {
+                let kind = match op {
+                    Binary::CheckedAdd => hir::CheckedBinary::Add,
+                    Binary::CheckedSub => hir::CheckedBinary::Sub,
+                    Binary::CheckedMul => hir::CheckedBinary::Mul,
+                    _ => unreachable!(),
+                };
+                self.define(dst, Op::Checked(kind, a, b));
+            }
             Binary::CheckedAdd | Binary::CheckedSub | Binary::CheckedMul => {
                 // The exact result in twice the width must survive narrowing.
                 let (narrow_type, wide_type) = (scalar_type(ty), wide(ty));

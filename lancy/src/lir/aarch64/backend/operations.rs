@@ -1,6 +1,7 @@
 use super::groups::z;
 use super::inst::{IntBinary, IntOp, Packed, Select};
 use super::{A, C, Cond, Emitter, O, PredQual, R, Result, ShiftKind, invert};
+use crate::hir::CheckedBinary;
 use crate::{
     Trap,
     hir::{Lane, Type},
@@ -432,6 +433,45 @@ impl Emitter<'_> {
         )?;
         self.report_if(Cond::Ne)?;
         Ok(())
+    }
+
+    pub(super) fn checked(
+        &mut self,
+        op: CheckedBinary,
+        signed: bool,
+        dst: R,
+        lhs: R,
+        rhs: R,
+    ) -> Result {
+        let r = O::reg;
+        let (d, a, b, zero) = (r(dst), r(lhs), r(rhs), r(R::XZR));
+        let overflow = match op {
+            CheckedBinary::Add => {
+                self.a.put(C::Adds_64_addsub_shift, &[d, a, b])?;
+                if signed { Cond::Vs } else { Cond::Cs }
+            }
+            CheckedBinary::Sub => {
+                self.a.put(C::Subs_64_addsub_shift, &[d, a, b])?;
+                if signed { Cond::Vs } else { Cond::Cc }
+            }
+            CheckedBinary::Mul => {
+                // X9 is reserved scratch. Compute the high half first:
+                // the low destination is allowed to alias either input.
+                let high = r(R::X9);
+                let code = if signed { C::Smulh_64 } else { C::Umulh_64 };
+                self.a.put(code, &[high, a, b])?;
+                self.a.put(C::Madd_64a_dp_3src, &[d, a, b, zero])?;
+                let expected = if signed {
+                    O::shifted(dst, ShiftKind::Asr, 63)
+                } else {
+                    zero
+                };
+                self.a
+                    .put(C::Subs_64_addsub_shift, &[zero, high, expected])?;
+                Cond::Ne
+            }
+        };
+        self.trap_if(overflow, crate::Trap::Overflow)
     }
 
     pub(super) fn int_binary(&mut self, inst: IntBinary, lhs: u8, rhs: u8, dst: u8) -> Result {

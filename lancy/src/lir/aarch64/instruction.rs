@@ -85,6 +85,7 @@ codes! {
     And_64_log_imm =       0x92000000, Base, x, LogicalImmediate;
     Adcs_64 =              0xba000000, Base, x, Three;
     Sbcs_64 =              0xfa000000, Base, x, Three;
+    Smulh_64 =             0x9b407c00, Base, x, Three;
     Umulh_64 =             0x9bc07c00, Base, x, Three;
     And_z_zi =             0x05800000, Sve,  _, SveDupMask;
     Trn1_z_zz =            0x05207000, Sve,  _, SveArithmetic;

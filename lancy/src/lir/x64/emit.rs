@@ -4,7 +4,7 @@ use super::{
     compile::{CompiledFunction, compile},
     frame::{CHILD_ARGS, Frame},
     inst::{
-        Address, Cond, Expansion, Inst, MaskSelect, NativeInst, Quotient, Rhs, SelectCond,
+        Address, Alu, Cond, Expansion, Inst, MaskSelect, NativeInst, Quotient, Rhs, SelectCond,
         int::{self, Src},
     },
 };
@@ -12,7 +12,7 @@ use crate::lir::regalloc::Allocations;
 use crate::{
     CompileError, Limit, Trap,
     debug::{FrameInfo, FunctionInfo, Point},
-    hir::{Binary, Type, ssa::VerifiedBody},
+    hir::{Binary, CheckedBinary, Type, ssa::VerifiedBody},
     lir::{Stage, Stages, layout},
     module::{FunctionId, Module},
     support::slotmap::DenseMap,
@@ -743,6 +743,31 @@ impl Emitter<'_> {
             Inst::Imm(dst, n) => a.mov(r(dst), n),
             // Two-address forms: the destination reuses the left operand's register.
             Inst::Alu(op, ty, dst, _, rhs) => op.emit(a, ty, reg(dst), frame.source(allocs, rhs)),
+            Inst::Checked(op, ty, dst, _, rhs) => {
+                let src = frame.source(allocs, rhs);
+                let overflow = self.exits.trap(a, Trap::Overflow);
+                if op == CheckedBinary::Mul && !ty.signed {
+                    // The allocator places lhs and dst in RAX and accounts for RDX.
+                    // MUL sets CF when the high half is nonzero.
+                    match src {
+                        Src::Reg(s) => a.mul(R64[s])?,
+                        Src::Mem(m) => a.mul(qword_ptr(m))?,
+                        Src::Imm(_) => unreachable!("unsigned multiplication needs an r/m64"),
+                    }
+                } else {
+                    let op = match op {
+                        CheckedBinary::Add => Alu::Add,
+                        CheckedBinary::Sub => Alu::Sub,
+                        CheckedBinary::Mul => Alu::Mul,
+                    };
+                    op.emit(a, ty, reg(dst), src)?;
+                }
+                if ty.signed {
+                    a.jo(overflow)
+                } else {
+                    a.jb(overflow)
+                }
+            }
             Inst::Shift {
                 op,
                 int,
