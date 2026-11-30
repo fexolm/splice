@@ -620,6 +620,7 @@ impl Emitter<'_> {
                 &[r(word(d)), r(word(v)), O::imm_lsl(bits.into(), shift)],
             ),
             Inst::Int(int, d, a, b) => self.int_binary(int, n(a), n(b), n(d)),
+            Inst::Checked(op, signed, d, a, b) => self.checked(op, signed, g(d), g(a), g(b)),
             Inst::WideAdd {
                 subtract,
                 scalable,

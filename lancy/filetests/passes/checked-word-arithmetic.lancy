@@ -1,0 +1,142 @@
+# An unsigned sum may set signed overflow while still fitting a word.
+fn main(a:usize b:usize) -> usize
+  sum = checked_add a b
+  ret sum
+@opt check: = checked_add
+@asm not: call
+@asm check: add
+@asm nextln: jb
+@asm not: call
+@aarch64 all has adds.x
+@aarch64 all has b.cs
+@aarch64 all lacks blr
+@run 0x7fffffffffffffff 1 -> 0x8000000000000000
+@run 0xffffffffffffffff 0 -> 0xffffffffffffffff
+@run 0xffffffffffffffff 1 -> !arithmetic_overflow
+---
+# An unsigned subtraction traps on borrow even when the low word looks signed.
+fn main(a:u64 b:u64) -> u64
+  difference = checked_sub a b
+  ret difference
+@opt check: = checked_sub
+@asm not: call
+@asm check: sub
+@asm nextln: jb
+@asm not: call
+@aarch64 all has subs.x
+@aarch64 all has b.cc
+@aarch64 all lacks blr
+@run 0x8000000000000000 1 -> 0x7fffffffffffffff
+@run 0 1 -> !arithmetic_overflow
+---
+# The multiply must check the high half even when the low half is zero or one.
+# Both inputs are used again after the multiply.
+fn main(a:u64 b:u64) -> u64
+  product = checked_mul a b
+  mixed = xor a b
+  result = xor product mixed
+  ret result
+@opt check: = checked_mul
+@asm not: call
+@asm regex: MUL=\bmul\b
+@asm check: $MUL
+@asm nextln: jb
+@asm not: call
+@aarch64 all has umulh
+@aarch64 all has b.ne
+@aarch64 all lacks blr
+@run 6 7 -> 43
+@run 0x8000000000000000 1 -> 1
+@run 0x8000000000000000 2 -> !arithmetic_overflow
+@run 0xffffffffffffffff 0xffffffffffffffff -> !arithmetic_overflow
+---
+# Signed addition checks signed overflow. A carry alone must not trap.
+fn main(a:i64 b:i64) -> i64
+  sum = checked_add a b
+  ret sum
+@opt check: = checked_add
+@asm not: call
+@asm check: add
+@asm nextln: jo
+@asm not: call
+@aarch64 all has adds.x
+@aarch64 all has b.vs
+@aarch64 all lacks blr
+@run -1 1 -> 0
+@run 9223372036854775807 1 -> !arithmetic_overflow
+@run -9223372036854775808 -1 -> !arithmetic_overflow
+---
+# A discarded result still traps, which makes the overwritten store observable.
+fn main(out:ptr a:i64 b:i64) -> i32
+  before = const 7
+  store out before
+  dead = checked_sub a b
+  after = const 17
+  store out after
+  ret after
+@opt check: store
+@opt check: = checked_sub
+@opt check: store
+@asm not: call
+@asm check: sub
+@asm nextln: jo
+@asm not: call
+@aarch64 all has subs.x
+@aarch64 all has b.vs
+@aarch64 all lacks blr
+@run 0 1 -> 17 | aa aa aa aa | 11 00 00 00
+@run -9223372036854775808 1 -> !arithmetic_overflow | aa aa aa aa | 07 00 00 00
+@run 9223372036854775807 -1 -> !arithmetic_overflow | aa aa aa aa | 07 00 00 00
+---
+fn main(a:isize b:isize) -> isize
+  product = checked_mul a b
+  ret product
+@opt check: = checked_mul
+@asm not: call
+@asm check: imul
+@asm nextln: jo
+@asm not: call
+@aarch64 all has smulh
+@aarch64 all has b.ne
+@aarch64 all lacks blr
+@run -3 7 -> -21
+@run -9223372036854775808 1 -> -9223372036854775808
+@run -9223372036854775808 -1 -> !arithmetic_overflow
+@run -1 -9223372036854775808 -> !arithmetic_overflow
+---
+# The positive literal cannot be represented by a sign-extended x64 immediate.
+fn main(a:u64) -> u64
+  adjustment = literal u64 0xffffffff
+  sum = checked_add adjustment a
+  ret sum
+@opt check: = checked_add
+@run 0 -> 0xffffffff
+@run 0xffffffff00000000 -> 0xffffffffffffffff
+@run 0xffffffff00000001 -> !arithmetic_overflow
+---
+# Only a successful constant calculation can be replaced by a literal.
+fn main() -> i64
+  a = literal i64 0x8000000000000000
+  b = literal i64 1
+  product = checked_mul a b
+  ret product
+@source check: = checked_mul
+@opt not: checked_mul
+@run -> -9223372036854775808
+---
+fn main() -> i64
+  a = literal i64 0x8000000000000000
+  b = literal i64 0xffffffffffffffff
+  product = checked_mul a b
+  ret product
+@run -> !arithmetic_overflow
+---
+fn main(a:i32 b:i32) -> i32
+  sum = checked_add a b
+  ret sum
+@reject invalid numeric operation
+---
+fn main(a:vec.u64 b:vec.u64) -> vec.u64
+  product = checked_mul a b
+  ret product
+@reject invalid numeric operation

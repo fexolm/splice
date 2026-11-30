@@ -54,6 +54,7 @@ fn main(x:i32) -> i32
 | Запись | Операции |
 | --- | --- |
 | `v = op a b` | `add sub mul div rem and or xor eq ne lt le gt ge shl shr min max …`; те же имена для скаляров и векторов |
+| `v = checked_add a b`, `v = checked_sub a b`, `v = checked_mul a b` | Арифметика двух скаляров одного типа (`i64`, `u64`, `isize` или `usize`). При переполнении возникает ловушка `Overflow`. [Пример](passes/checked-word-arithmetic.lancy) |
 | `v = lanes f32`, `v = splat x`, `v = iota i32` | Число полос, заполнение скаляром, последовательные номера полос |
 | `v = literal f32 0x3f800000`, `v = cast f32 x`, `v = bitcast vec.i32 x` | Литерал по битовому представлению, числовое преобразование, переинтерпретация битов |
 | `v = sqrt x`, `v = fma x y z`, `v = reduce add xs` | Поэлементная операция, FMA, свёртка в скаляр |

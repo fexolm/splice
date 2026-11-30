@@ -15,7 +15,7 @@ pub(crate) enum TrapKind {
     LaneIndex,
     /// `Op::BoundsCheck`.
     Bounds,
-    /// `Op::TrapIf` or `Op::Trap`.
+    /// An explicit HIR trap, including overflow from `Op::Checked`.
     Explicit,
     /// A memory access. The program keeps its address valid where it runs, so
     /// moving or adding the access can fault.
@@ -133,7 +133,9 @@ impl Op {
                 Effects::trap(TrapKind::LaneIndex)
             }
             Self::BoundsCheck(..) => Effects::trap(TrapKind::Bounds),
-            Self::TrapIf(..) | Self::Trap(_) => Effects::trap(TrapKind::Explicit),
+            Self::Checked(..) | Self::TrapIf(..) | Self::Trap(_) => {
+                Effects::trap(TrapKind::Explicit)
+            }
             Self::Load(..) | Self::Simd(Simd::MaskedLoad { .. }) => Effects::memory(false),
             Self::Store(..) | Self::Simd(Simd::MaskedStore { .. } | Simd::CompressStore { .. }) => {
                 Effects::memory(true)
@@ -247,6 +249,14 @@ impl Op {
                     return Err(IrError::InvalidNumeric { inst, ty });
                 }
                 op.result_type(ty)
+            }
+            Self::Checked(_, a, b) => {
+                let ty = operand(a)?;
+                expect(b, ty)?;
+                if !matches!(ty, Type::I64 | Type::U64 | Type::Isize | Type::Usize) {
+                    return Err(IrError::InvalidNumeric { inst, ty });
+                }
+                ty
             }
             Self::Unary(op, v) => {
                 let ty = operand(v)?;

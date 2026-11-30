@@ -23,8 +23,8 @@
 //! have any name without spaces or parentheses; the printer names them `vN`
 //! and `bN`.
 use super::{
-    Binary, Block, Call, Edge, Function, IrError, Lane, Op, RustFunction, Scale, Simd, SliceParam,
-    Terminator, Ternary, Type, Unary, Value, VectorAddress,
+    Binary, Block, Call, CheckedBinary, Edge, Function, IrError, Lane, Op, RustFunction, Scale,
+    Simd, SliceParam, Terminator, Ternary, Type, Unary, Value, VectorAddress,
 };
 use crate::Trap;
 use std::collections::HashMap;
@@ -283,6 +283,7 @@ fn write_op(
         Op::Literal(lane, bits) => write!(out, "literal {} {bits:#x}", lane_name(lane)),
         Op::Unary(op, x) => write!(out, "{} {}", name_of(&UNARIES, op), V(x)),
         Op::Bin(op, x, y) => write!(out, "{} {} {}", name_of(&BINARIES, op), V(x), V(y)),
+        Op::Checked(op, x, y) => write!(out, "{} {} {}", op.name(), V(x), V(y)),
         Op::Ternary(op, x, y, z) => {
             write!(
                 out,
@@ -777,6 +778,9 @@ impl<'a> Parser<'a, '_> {
             ["cast", t, x] => Op::Cast(ty(t)?, v(x)?),
             ["bitcast", t, x] => Op::Bitcast(ty(t)?, v(x)?),
             ["copy", x] => Op::Copy(v(x)?),
+            ["checked_add", x, y] => Op::Checked(CheckedBinary::Add, v(x)?, v(y)?),
+            ["checked_sub", x, y] => Op::Checked(CheckedBinary::Sub, v(x)?, v(y)?),
+            ["checked_mul", x, y] => Op::Checked(CheckedBinary::Mul, v(x)?, v(y)?),
             ["bounds", i, n] => Op::BoundsCheck(v(i)?, v(n)?),
             ["trap_if", cond, name] => Op::TrapIf(v(cond)?, trap(name)?),
             ["trap", name] => Op::Trap(trap(name)?),

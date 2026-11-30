@@ -6,7 +6,7 @@ use super::width::{Narrow, Widen};
 use super::{A, C, Cond, Config};
 use crate::lir::frame::FrameUse;
 use crate::{
-    hir::{Lane, RustFunction, Scale, Type, Unary},
+    hir::{CheckedBinary, Lane, RustFunction, Scale, Type, Unary},
     lir::{
         TargetInst,
         inst::Temp,
@@ -159,6 +159,7 @@ pub(super) enum Inst {
     BitMove(Type, Type, VReg, VReg),
     Imm(C, u16, u8, VReg, VReg),
     Int(IntBinary, VReg, VReg, VReg),
+    Checked(CheckedBinary, bool, VReg, VReg, VReg),
     WideMath(WideMath, VReg, VReg, VReg),
     WideUnary(Unary, bool, VReg, VReg),
     WideAdd {
@@ -279,6 +280,7 @@ impl TargetInst for Inst {
             }
             Self::Widen(_, d, v) => out.extend([input(v), output(d)]),
             Self::Int(_, d, a, b)
+            | Self::Checked(_, _, d, a, b)
             | Self::ScalarSaturate(_, _, d, a, b)
             | Self::WideAdd { dst: d, a, b, .. }
             | Self::Packed(_, d, a, b)
@@ -562,6 +564,8 @@ impl Schedulable for Inst {
             | Self::Store(..)
             | Self::Masked { dst: None, .. }
             | Self::StoreArg(..) => Ordered(1),
+            Self::Checked(CheckedBinary::Mul, ..) => Ordered(5),
+            Self::Checked(..) => Ordered(2),
             // Divisions and dynamic lane indices can trap.
             Self::Int(
                 IntBinary {

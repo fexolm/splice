@@ -171,6 +171,193 @@ fn operator_overflow_respects_the_rust_profile_in_both_compilation_paths() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum WordOp {
+    Add,
+    Subtract,
+    Multiply,
+}
+
+#[kernel]
+fn word_arithmetic(
+    #[comptime] op: WordOp,
+    #[comptime] signed: bool,
+    out: &mut [i64],
+    a: usize,
+    b: usize,
+) -> i64 {
+    out[0] = 7;
+    let result = if signed {
+        let a = a as i64;
+        let b = b as i64;
+        match op {
+            WordOp::Add => a + b,
+            WordOp::Subtract => a - b,
+            WordOp::Multiply => a * b,
+        }
+    } else {
+        let value = match op {
+            WordOp::Add => a + b,
+            WordOp::Subtract => a - b,
+            WordOp::Multiply => a * b,
+        };
+        value as i64
+    };
+    out[1] = result;
+    result
+}
+
+fn check_word_arithmetic<B: Codegen<Output: Executable>>(options: BuildOptions, checks: bool) {
+    use WordOp::*;
+    let high_bit = 1 << (usize::BITS - 1);
+    for (op, signed, cases) in [
+        (
+            Add,
+            false,
+            [(usize::MAX, 1), (high_bit - 1, 1), (usize::MAX, 0)],
+        ),
+        (Subtract, false, [(0, 1), (usize::MAX, 1), (high_bit, 0)]),
+        (
+            Multiply,
+            false,
+            [(high_bit, 2), (usize::MAX, usize::MAX), (high_bit, 1)],
+        ),
+        (
+            Add,
+            true,
+            [(high_bit - 1, 1), (usize::MAX, 1), (high_bit, 0)],
+        ),
+        (
+            Subtract,
+            true,
+            [(high_bit, 1), (high_bit - 1, usize::MAX), (0, 1)],
+        ),
+        (
+            Multiply,
+            true,
+            [
+                (high_bit, usize::MAX),
+                (usize::MAX, high_bit),
+                (high_bit, 1),
+            ],
+        ),
+    ] {
+        let direct = word_arithmetic::build_with_options::<B>(
+            options,
+            word_arithmetic::BuildArgs { op, signed },
+        )
+        .unwrap();
+        let portable =
+            B::compile(&word_arithmetic::ir_with_options(options, op, signed).unwrap()).unwrap();
+        for (a, b) in cases {
+            let (value, overflow) = if signed {
+                let (a, b) = (a as i64, b as i64);
+                match op {
+                    Add => a.overflowing_add(b),
+                    Subtract => a.overflowing_sub(b),
+                    Multiply => a.overflowing_mul(b),
+                }
+            } else {
+                let (value, overflow) = match op {
+                    Add => a.overflowing_add(b),
+                    Subtract => a.overflowing_sub(b),
+                    Multiply => a.overflowing_mul(b),
+                };
+                (value as i64, overflow)
+            };
+            let expected = if checks && overflow {
+                Err(CallError::Trap(Trap::Overflow))
+            } else {
+                Ok(value)
+            };
+            for code in [&direct, &portable] {
+                let mut out = [0, 42];
+                let actual = code.call(word_arithmetic::CallArgs {
+                    out: &mut out,
+                    a,
+                    b,
+                });
+                assert_eq!(
+                    actual, expected,
+                    "{op:?} signed={signed} {a}, {b} ({options:?})"
+                );
+                assert_eq!(out, [7, if expected.is_ok() { value } else { 42 }]);
+            }
+        }
+    }
+}
+
+#[test]
+fn machine_word_arithmetic_preserves_values_and_overflow_traps() {
+    for mode in [Mode::Release, Mode::Debug] {
+        for checks in [true, false] {
+            let options = BuildOptions::host(mode)
+                .unwrap()
+                .with_overflow_checks(checks);
+            splice_testkit::each_backend!(B => check_word_arithmetic::<B>(options, checks));
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn lancy_checked_arithmetic_also_runs_with_the_other_x64_calling_convention() {
+    use splice::target::CallingConvention::{SysV, Win64};
+
+    for mode in [Mode::Release, Mode::Debug] {
+        let options = BuildOptions::host(mode).unwrap().with_overflow_checks(true);
+        let non_native = if cfg!(windows) { SysV } else { Win64 };
+        let target = options.target.with_calling_convention(non_native).unwrap();
+        check_word_arithmetic::<splice::lancy::Lancy>(options.with_target(target), true);
+    }
+}
+
+#[kernel]
+fn copy_column(input: &[i64], output: &mut [i64], rows: usize, column: usize) -> usize {
+    for row in 0..rows {
+        output[row] = input[column * rows + row];
+    }
+    rows
+}
+
+fn check_copy_column<B: Codegen<Output: Executable>>(mode: Mode) {
+    let options = BuildOptions::host(mode).unwrap().with_overflow_checks(true);
+    let direct = copy_column::build_with_options::<B>(options, copy_column::BuildArgs {}).unwrap();
+    let portable = B::compile(&copy_column::ir_with_options(options).unwrap()).unwrap();
+    let input = [11, 13, 17, 19];
+    for code in [&direct, &portable] {
+        for (input, column, expected, expected_output) in [
+            (&input[..], 1, Ok(2), [17, 19]),
+            (&input[..3], 1, Err(CallError::Trap(Trap::Bounds)), [17, 0]),
+            (
+                &input[..],
+                usize::MAX,
+                Err(CallError::Trap(Trap::Overflow)),
+                [0, 0],
+            ),
+        ] {
+            let mut output = [0, 0];
+            assert_eq!(
+                code.call(copy_column::CallArgs {
+                    input,
+                    output: &mut output,
+                    rows: 2,
+                    column
+                }),
+                expected,
+            );
+            assert_eq!(output, expected_output);
+        }
+    }
+}
+
+#[test]
+fn checked_slice_indexing_preserves_trap_order_and_completed_writes() {
+    for mode in [Mode::Release, Mode::Debug] {
+        splice_testkit::each_backend!(B => check_copy_column::<B>(mode));
+    }
+}
+
 // MAC-03: faulting host arithmetic on any integer type is deferred to the
 // point where the kernel reaches it, and `comptime!` reports it as an error.
 #[kernel]
