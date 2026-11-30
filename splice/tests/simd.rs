@@ -97,6 +97,68 @@ macro_rules! compile_all {
 }
 
 #[kernel]
+fn widen_u8_to_u16(input: &[u8], output: &mut [u16]) {
+    let bytes = Lane::<u8>::load(input, 0);
+    bytes.widen_low::<u16>().store(output, 1);
+    bytes
+        .widen_high::<u16>()
+        .store(output, 1 + Lane::<u16>::element_width());
+}
+
+#[test]
+fn unsigned_widen_zero_extends_both_vector_halves_in_order() {
+    fn check<B: Codegen<Output: Executable>>(
+        options: splice::BuildOptions,
+        ir: &splice::TypedIr<widen_u8_to_u16::Signature>,
+        input: &[u8],
+        expected: &[u16],
+    ) {
+        let direct =
+            widen_u8_to_u16::build_with_options::<B>(options, widen_u8_to_u16::BuildArgs {})
+                .unwrap();
+        let portable = B::compile(ir).unwrap();
+        for code in [&direct, &portable] {
+            let mut output = vec![u16::MAX; expected.len()];
+            code.call(widen_u8_to_u16::CallArgs {
+                input,
+                output: &mut output,
+            })
+            .unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
+    let width = splice::Target::host().unwrap().vector_bytes();
+    let mut input: Vec<_> = (0..width).map(|lane| 0x80 | lane as u8).collect();
+    input[1] = 0xff;
+    input[width / 2 + 1] = 0;
+    let expected: Vec<_> = std::iter::once(u16::MAX)
+        .chain(input.iter().copied().map(u16::from))
+        .chain(std::iter::once(u16::MAX))
+        .collect();
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        let ir = widen_u8_to_u16::ir_with_options(options).unwrap();
+        let widens: Vec<_> = splice_testkit::simd_ops(&ir)
+            .into_iter()
+            .filter(|simd| matches!(simd.op, SimdOp::Widen { .. }))
+            .collect();
+        assert_eq!(
+            widens,
+            [false, true].map(|high| Simd {
+                element: ScalarType::U8,
+                op: SimdOp::Widen {
+                    to: ScalarType::U16,
+                    high,
+                },
+            })
+        );
+        splice_testkit::each_backend!(B => check::<B>(options, &ir, &input, &expected));
+    }
+}
+
+#[kernel]
 fn typed_float_lanes(
     input: &[f32],
     fused: &mut [f32],
