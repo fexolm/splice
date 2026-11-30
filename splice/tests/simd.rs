@@ -577,7 +577,7 @@ fn compact_high_words(src: &[i32], flags: &[i32], out: &mut [i32], offset: i32) 
 fn rearrange_columns(src: &[i32], flags: &[i32], indices: &[i32], out: &mut [i32]) -> i32 {
     let values = Lane::load(src, 0);
     let keep = Lane::load(flags, 0).simd_ne(Lane::<i32>::splat(0));
-    let compact = values.compress(keep);
+    let compact = Lane::compress(values, keep);
     compact.store(out, 0);
     let idx = Lane::load(indices, 0);
     values.swizzle(idx).store(out, Lane::<i32>::element_width());
@@ -689,6 +689,79 @@ fn compress_and_swizzle_return_vectors_with_zero_in_unused_lanes() {
             assert_eq!(result, last);
             assert_eq!(out, want);
         }
+    }
+}
+
+#[kernel]
+fn compress_i64(src: &[i64], flags: &[i64], out: &mut [i64]) {
+    let keep = Lane::load(flags, 0).simd_ne(Lane::<i64>::splat(0));
+    Lane::load(src, 0).compress(keep).store(out, 0);
+}
+
+#[test]
+fn i64_compress_preserves_selected_words_and_zeros_the_tail() {
+    fn check<B: Codegen<Output: Executable>>(options: splice::BuildOptions) {
+        let ir = compress_i64::ir_with_options(options).unwrap();
+        assert!(
+            splice_testkit::simd_ops(&ir).contains(&Simd {
+                element: ScalarType::I64,
+                op: SimdOp::Compress,
+            }),
+            "the typed method should stage as an i64 compress"
+        );
+        let direct =
+            compress_i64::build_with_options::<B>(options, compress_i64::BuildArgs {}).unwrap();
+        let portable = B::compile(&ir).unwrap();
+
+        let width = options.target.vector_bytes() / size_of::<i64>();
+        let src: Vec<i64> = (0..width as i64)
+            .map(|lane| {
+                let value = 0x1234_5678_9abc_def0 + lane * 0x1_0000_0111;
+                if lane % 2 == 0 { value } else { !value }
+            })
+            .collect();
+        let guard = i64::MIN;
+        for bits in [
+            0,
+            u64::MAX,
+            0x5555_5555_5555_5555,
+            0xaaaa_aaaa_aaaa_aaaa,
+            1 << (width - 1),
+        ] {
+            // Detect a comparison that reads only the low word of the flag.
+            let flags: Vec<i64> = (0..width)
+                .map(|lane| if (bits >> lane) & 1 != 0 { 1 << 42 } else { 0 })
+                .collect();
+            let mut expected = vec![guard];
+            expected.extend(
+                src.iter()
+                    .zip(&flags)
+                    .filter_map(|(&value, &flag)| (flag != 0).then_some(value)),
+            );
+            expected.resize(width + 1, 0);
+            expected.push(guard);
+
+            for (route, code) in [("direct", &direct), ("portable", &portable)] {
+                let mut out = vec![guard; width + 2];
+                code.call(compress_i64::CallArgs {
+                    src: &src,
+                    flags: &flags,
+                    out: &mut out[1..=width],
+                })
+                .unwrap();
+                assert_eq!(
+                    out,
+                    expected,
+                    "{} {route} {options:?} mask {bits:#x}",
+                    std::any::type_name::<B>()
+                );
+            }
+        }
+    }
+
+    for mode in [splice::Mode::Debug, splice::Mode::Release] {
+        let options = splice::BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
     }
 }
 
