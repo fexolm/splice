@@ -1789,6 +1789,74 @@ fn register_refill_and_wrapping_lane_index_match_across_backends() {
 }
 
 #[kernel]
+fn extract_and_keep_qwords(
+    input: &[i64],
+    kept: &mut [i64],
+    replaced: &mut [i64],
+    index: i32,
+) -> i64 {
+    let values = Lane::<i64>::load(input, 0) + Lane::<i64>::splat(1);
+    let selected = values.extract_wrapping(index);
+    values.store(kept, 1);
+    values.replace_wrapping(index, 97).store(replaced, 1);
+    selected
+}
+
+#[test]
+fn wrapping_qword_extract_preserves_live_vector_and_replacement() {
+    fn check<B: Codegen<Output: Executable>>() {
+        use splice::{BuildOptions, Mode};
+
+        for mode in [Mode::Debug, Mode::Release] {
+            let options = BuildOptions::host(mode).unwrap();
+            let width = options.target.vector_bytes() / size_of::<i64>();
+            let input: Vec<_> = (0..width)
+                .map(|i| {
+                    let word = (i as i64 + 1) * 0x0102_0304_0506_0708;
+                    if i % 2 == 0 { word } else { -word }
+                })
+                .collect();
+            let expected: Vec<_> = [23]
+                .into_iter()
+                .chain(input.iter().map(|word| word + 1))
+                .chain([23])
+                .collect();
+            let ir = extract_and_keep_qwords::ir_with_options(options).unwrap();
+            let direct = extract_and_keep_qwords::build_with_options::<B>(
+                options,
+                extract_and_keep_qwords::BuildArgs {},
+            )
+            .unwrap();
+            let portable = B::compile(&ir).unwrap();
+            for index in
+                (0..width as i32).chain([-1, -(width as i32), width as i32, i32::MIN, i32::MAX])
+            {
+                let lane = index.rem_euclid(width as i32) as usize + 1;
+                let mut expected_replacement = expected.clone();
+                expected_replacement[lane] = 97;
+                for kernel in [&direct, &portable] {
+                    let mut kept = vec![23; width + 2];
+                    let mut replaced = vec![23; width + 2];
+                    assert_eq!(
+                        kernel.call(extract_and_keep_qwords::CallArgs {
+                            input: &input,
+                            kept: &mut kept,
+                            replaced: &mut replaced,
+                            index,
+                        }),
+                        Ok(expected[lane]),
+                        "{mode:?}, {index}"
+                    );
+                    assert_eq!(kept, expected, "{mode:?}, {index}");
+                    assert_eq!(replaced, expected_replacement, "{mode:?}, {index}");
+                }
+            }
+        }
+    }
+    splice_testkit::each_backend!(B => check::<B>());
+}
+
+#[kernel]
 fn scratch_slots(#[comptime] slot: usize, input: i32, words: &mut [i32]) -> i32 {
     words[0] = input;
     words[1] = input;

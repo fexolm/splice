@@ -46,6 +46,32 @@ fn unsigned_variable_right_shifts_use_packed_avx_instructions() {
 }
 
 #[test]
+fn avx512_dynamic_qword_extract_keeps_the_source_in_registers() {
+    let code = listing(
+        "fn main(src:ptr kept:ptr index:i32) -> i64
+  input = load vec.i64 src
+  one = literal i64 1
+  ones = splat one
+  values = add input ones
+  last = const 7
+  wrapped = and index last
+  selected = extract values wrapped
+  store kept values
+  ret selected
+",
+        Profile::Avx512,
+    );
+    assert!(code.contains(" vpermq zmm"), "{code}");
+    assert!(code.contains(" vmovq "), "{code}");
+    assert!(
+        !code
+            .lines()
+            .any(|line| line.contains("[rsp") && line.contains("zmm")),
+        "{code}"
+    );
+}
+
+#[test]
 fn avx_code_clears_upper_vector_state_before_host_calls_and_return() {
     use Profile;
     // A Rust call and the numeric fallback (`sin`) both enter host code.

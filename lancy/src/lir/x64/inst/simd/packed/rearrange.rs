@@ -144,6 +144,23 @@ pub(in crate::lir::x64) fn extract_dword(
     }
 }
 
+/// Extract a qword from a 512-bit vector after checking or wrapping the index.
+pub(in crate::lir::x64) fn extract_qword(
+    a: &mut CodeAssembler,
+    lane: Lane,
+    [dst, src, index]: [usize; 3],
+) -> Result {
+    let scratch = ZMM[SCRATCH];
+    // Lane zero is the scalar result, so the index need not be broadcast.
+    a.vmovd(XMM[SCRATCH], emit::R32[index])?;
+    if lane.float() {
+        a.vpermq(ZMM[dst], scratch, ZMM[src])
+    } else {
+        a.vpermq(scratch, scratch, ZMM[src])?;
+        a.vmovq(emit::R64[dst], XMM[SCRATCH])
+    }
+}
+
 pub(in crate::lir::x64) fn insert_dword(
     a: &mut CodeAssembler,
     pool: &mut emit::Constants,
