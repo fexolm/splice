@@ -69,6 +69,8 @@ fn operations() -> Vec<SimdOp> {
         MaskOr,
         MaskXor,
         MaskNot,
+        MaskFromBitmask,
+        MaskToBitmask,
         Any,
         All,
         Select,
@@ -116,6 +118,7 @@ fn stage(inst: Simd, b: &mut dyn KernelBuilder) -> splice::Result<Option<ValueTy
             Slot::Lane => b.constant(Constant::from(0))?,
             Slot::Element => b.constant(Constant::new(e, 0))?,
             Slot::Offset => zero,
+            Slot::Bitmask => b.constant(Constant::from(0x8040_3020_1008_0403u64))?,
             Slot::Bool | Slot::Converted(_) => unreachable!("not an operand"),
         });
     }

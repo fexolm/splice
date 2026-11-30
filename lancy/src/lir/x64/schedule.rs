@@ -32,6 +32,8 @@ impl Schedulable for Inst {
             | Self::PairedShuffle(..)
             | Self::MaskPrefix(..)
             | Self::MaskCount(..)
+            | Self::MaskFromBitmask(..)
+            | Self::MaskToBitmask(..)
             | Self::AnyMask(..)
             | Self::AllMask(..)
             | Self::SelectMask(_) => Compute(3),

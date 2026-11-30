@@ -56,6 +56,16 @@ pub struct Mask<T: LaneElement>(PhantomData<T>);
 
 impl<T: LaneElement> Mask<T> {
     intrinsic! {
+        /// Select lane `i` when bit `i` is set, with lane zero in the least
+        /// significant bit. Bits above the target lane count are ignored.
+        pub fn from_bitmask(bits: u64) -> Self
+    }
+    intrinsic! {
+        /// Return the active lanes as a bitmask, with lane zero in the least
+        /// significant bit. Bits above the target lane count are zero.
+        pub fn to_bitmask(self) -> u64
+    }
+    intrinsic! {
         /// Whether any lane is active.
         pub fn any(self) -> bool
     }

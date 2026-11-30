@@ -20,7 +20,7 @@ use crate::{
 use iced_x86::{BlockEncoder, BlockEncoderOptions, IcedError, InstructionBlock, code_asm::*};
 use regalloc2::RegClass;
 use regalloc2::{Allocation, Edit, Function as _, InstOrEdit, VReg};
-use simd::{K, XMM, YMM, ZMM, opmask};
+use simd::{K, XMM, YMM, ZMM, bitmask, opmask};
 use std::collections::HashMap;
 
 /// The module's constant pool, emitted after the code (X64-16). Equal
@@ -933,6 +933,28 @@ impl Emitter<'_> {
             Inst::MaskCount(dst, mask) => {
                 a.kmovw(r(dst), K[reg(mask)])?;
                 a.popcnt(r(dst), r(dst))
+            }
+            Inst::MaskFromBitmask(lane, dst, bits) => {
+                if width < 64 {
+                    bitmask::from_bits(a, self.constants, width, lane.bytes(), reg(dst), reg(bits))
+                } else if dst.class() == RegClass::Float {
+                    opmask::from_bits(a, cpu, lane, K[reg(dst)], reg(bits))
+                } else {
+                    opmask::from_bits(a, cpu, lane, k1, reg(bits))?;
+                    simd::materialize_zmm_mask(a, reg(dst), lane.bytes())
+                }
+            }
+            Inst::MaskToBitmask(lane, dst, mask) if width < 64 => {
+                bitmask::to_bits(a, width, lane.bytes(), reg(dst), reg(mask))
+            }
+            Inst::MaskToBitmask(lane, dst, mask) => {
+                let src = if mask.class() == RegClass::Float {
+                    K[reg(mask)]
+                } else {
+                    simd::mask_from_signs(a, cpu, lane.bytes(), reg(mask))?;
+                    k1
+                };
+                opmask::to_bits(a, cpu, lane, reg(dst), src)
             }
             Inst::MaskCompact(lane, expand, dst, x, y) => {
                 simd::compact(a, width, lane, expand, reg(dst), reg(x), reg(y))

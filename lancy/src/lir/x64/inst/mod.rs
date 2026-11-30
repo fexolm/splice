@@ -241,6 +241,8 @@ pub(super) enum Inst {
     /// The predicate of the first `count` of `lanes` lanes: dst, count, temp.
     MaskPrefix(u8, VReg, VReg, VReg),
     MaskCount(VReg, VReg),
+    MaskFromBitmask(Lane, VReg, VReg),
+    MaskToBitmask(Lane, VReg, VReg),
     MaskCompact(Lane, bool, VReg, VReg, VReg),
     CompactLookup(bool, VReg, VReg, VReg, VReg),
     /// Store the `mask` lanes of `data` packed at `base`, at most `limit`.
@@ -523,7 +525,11 @@ impl TargetInst for Inst {
             | Self::MaskCompact(_, _, d, x, y) => {
                 out.extend([O::reg_use(x), O::reg_use(y), O::reg_def(d)]);
             }
-            Self::MaskNot(_, d, x) | Self::AllMask(_, d, x) | Self::MaskCount(d, x) => {
+            Self::MaskNot(_, d, x)
+            | Self::AllMask(_, d, x)
+            | Self::MaskCount(d, x)
+            | Self::MaskFromBitmask(_, d, x)
+            | Self::MaskToBitmask(_, d, x) => {
                 out.extend([O::reg_use(x), O::reg_def(d)]);
             }
             Self::MaskPrefix(_, d, count, temp) => {

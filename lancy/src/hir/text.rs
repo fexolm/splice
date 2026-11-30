@@ -377,6 +377,10 @@ fn write_op(
             ),
             Simd::FirstLanes(lane, n) => write!(out, "firstlanes {} {}", lane_name(lane), V(n)),
             Simd::MaskCount(m) => write!(out, "maskcount {}", V(m)),
+            Simd::MaskFromBitmask(lane, bits) => {
+                write!(out, "maskfrombitmask {} {}", lane_name(lane), V(bits))
+            }
+            Simd::MaskToBitmask(m) => write!(out, "masktobitmask {}", V(m)),
             Simd::CompressStore {
                 base,
                 mask,
@@ -857,6 +861,8 @@ impl<'a> Parser<'a, '_> {
             }),
             ["firstlanes", t, n] => Op::Simd(Simd::FirstLanes(lane(t)?, v(n)?)),
             ["maskcount", m] => Op::Simd(Simd::MaskCount(v(m)?)),
+            ["maskfrombitmask", t, bits] => Op::Simd(Simd::MaskFromBitmask(lane(t)?, v(bits)?)),
+            ["masktobitmask", m] => Op::Simd(Simd::MaskToBitmask(v(m)?)),
             ["compressstore", p, m, x, limit] => Op::Simd(Simd::CompressStore {
                 base: v(p)?,
                 mask: v(m)?,

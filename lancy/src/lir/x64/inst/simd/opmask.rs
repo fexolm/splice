@@ -1,4 +1,7 @@
-use super::{B, K, Lane};
+use super::{
+    B, K, Lane,
+    emit::{R32, R64},
+};
 use crate::lir::x64::Cpu;
 use iced_x86::{IcedError, code_asm::*};
 
@@ -16,6 +19,46 @@ pub(in crate::lir::x64) fn immediate(
         _ => {
             a.mov(r10d, bits as u32)?;
             a.kmovw(d, r10d)
+        }
+    }
+}
+
+pub(in crate::lir::x64) fn from_bits(
+    a: &mut CodeAssembler,
+    cpu: Cpu,
+    lane: Lane,
+    dst: AsmRegisterK,
+    src: usize,
+) -> Result<(), IcedError> {
+    match cpu.bytes / lane.bytes() {
+        64 => a.kmovq(dst, R64[src]),
+        32 => a.kmovd(dst, R32[src]),
+        16 => a.kmovw(dst, R32[src]),
+        8 if cpu.isa.dq => a.kmovb(dst, R32[src]),
+        lanes => {
+            // KMOVW would preserve bits past the logical lane count.
+            a.mov(r10d, R32[src])?;
+            a.and(r10d, (1u32 << lanes) - 1)?;
+            a.kmovw(dst, r10d)
+        }
+    }
+}
+
+pub(in crate::lir::x64) fn to_bits(
+    a: &mut CodeAssembler,
+    cpu: Cpu,
+    lane: Lane,
+    dst: usize,
+    src: AsmRegisterK,
+) -> Result<(), IcedError> {
+    match cpu.bytes / lane.bytes() {
+        64 => a.kmovq(R64[dst], src),
+        32 => a.kmovd(R32[dst], src),
+        16 => a.kmovw(R32[dst], src),
+        8 if cpu.isa.dq => a.kmovb(R32[dst], src),
+        lanes => {
+            a.kmovw(R32[dst], src)?;
+            a.and(R32[dst], (1u32 << lanes) - 1)
         }
     }
 }

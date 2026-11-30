@@ -242,6 +242,7 @@ impl Rules<'_> {
             Op::Simd(Simd::Reduce(kind, v)) => return self.reduce(kind, v),
             Op::Simd(Simd::AnyTrue(v)) => return self.mask_test(v, false),
             Op::Simd(Simd::AllTrue(v)) => return self.mask_test(v, true),
+            Op::Simd(Simd::MaskFromBitmask(..) | Simd::MaskToBitmask(_)) => None,
             Op::Simd(Simd::FirstLanes(..) | Simd::MaskCount(_) | Simd::CompressStore { .. }) => {
                 unreachable!("canonical::expand defines {op:?} before selection")
             }

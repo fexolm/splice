@@ -1,11 +1,19 @@
-use super::super::masks::{MaskForm, mask_form};
+use super::super::masks::{MaskForm, mask_form, native_opmask_bitmask};
 use super::Rules;
 use crate::{
     CompileError,
     hir::{Binary, Lane, Op, Simd, Ternary, Type, Value},
-    lir::x64::inst::{Inst, MaskSelect, VectorMask, simd::comparison_predicate},
+    lir::x64::{
+        Cpu,
+        inst::{Inst, MaskSelect, VectorMask, simd::comparison_predicate},
+    },
 };
 use regalloc2::{RegClass, VReg};
+
+fn native_bitmask(cpu: Cpu, lane: Lane) -> bool {
+    native_opmask_bitmask(cpu, lane)
+        || lane.bytes() <= 8 && (cpu.bytes == 16 || cpu.bytes == 32 && cpu.isa.avx2)
+}
 
 impl Rules<'_> {
     pub(super) fn vector_mask(&mut self, value: Value) -> VectorMask<VReg> {
@@ -59,6 +67,14 @@ impl Rules<'_> {
             }
         }
         match op {
+            Op::Simd(Simd::MaskFromBitmask(lane, bits)) if native_bitmask(self.cpu, lane) => {
+                Some(Inst::MaskFromBitmask(lane, self.dst(), self.input(bits)))
+            }
+            Op::Simd(Simd::MaskToBitmask(value)) => {
+                let lane = self.ty(value).lane()?;
+                native_bitmask(self.cpu, lane)
+                    .then(|| Inst::MaskToBitmask(lane, self.dst(), self.input(value)))
+            }
             // A scalar select has no lanes for a predicate register.
             Op::Ternary(Ternary::Select, cond, yes, no)
                 if matches!(self.ty(yes), Type::Vector(_)) =>

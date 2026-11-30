@@ -1,4 +1,5 @@
 //! Native arithmetic and unaligned moves for each physical SIMD width.
+pub(in crate::lir::x64) mod bitmask;
 pub(in crate::lir::x64) mod lanewise;
 pub(in crate::lir::x64) mod opmask;
 pub(in crate::lir::x64) mod packed;
@@ -566,7 +567,7 @@ pub(in crate::lir::x64) fn test_any(
 }
 
 // K1 is reserved inside masked pseudo-instructions and never holds a live SSA value.
-fn mask_from_signs(
+pub(in crate::lir::x64) fn mask_from_signs(
     a: &mut CodeAssembler,
     cpu: Cpu,
     size: usize,
@@ -595,6 +596,21 @@ fn mask_from_signs(
         16 => signs!(XMM),
         32 => signs!(YMM),
         _ => signs!(ZMM),
+    }
+}
+
+/// Materialize the predicate held in k1 as all-zero or all-one ZMM lanes.
+pub(in crate::lir::x64) fn materialize_zmm_mask(
+    a: &mut CodeAssembler,
+    dst: usize,
+    size: usize,
+) -> Result<(), IcedError> {
+    let d = ZMM[dst];
+    match size {
+        1 => a.vpmovm2b(d, k1),
+        2 => a.vpmovm2w(d, k1),
+        4 => a.vpternlogd(d.k1().z(), d, d, 255),
+        _ => a.vpternlogq(d.k1().z(), d, d, 255),
     }
 }
 

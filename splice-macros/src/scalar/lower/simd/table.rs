@@ -26,6 +26,7 @@ pub(super) enum Param {
     Count,
     Offset,
     Int,
+    Bitmask,
     /// A value of the lane type.
     Element,
     Vector,
@@ -40,6 +41,7 @@ pub(super) enum Output {
     Converted,
     Bool,
     Int,
+    Bitmask,
     /// A value of the lane type.
     Element,
     Length,
@@ -228,6 +230,10 @@ registry! {
     (Owner::Lane, "deinterleave_odd") => {
         rule!((v; rhs: Vector) -> Vector, __SpliceOp::Shuffle(__SpliceShuffle::DeinterleaveOdd), [v, rhs])
     },
+    (Owner::Mask, "from_bitmask") => {
+        rule!((; bits: Bitmask) -> Mask, __SpliceOp::MaskFromBitmask, [bits])
+    },
+    (Owner::Mask, "to_bitmask") => rule!((m;) -> Bitmask, __SpliceOp::MaskToBitmask, [m]),
     (Owner::Mask, "any") => rule!((m;) -> Bool, __SpliceOp::Any, [m]),
     (Owner::Mask, "all") => rule!((m;) -> Bool, __SpliceOp::All, [m]),
     (Owner::Mask, "count") => rule!((m;) -> Int, __SpliceOp::Count, [m]),
