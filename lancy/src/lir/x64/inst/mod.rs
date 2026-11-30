@@ -370,6 +370,49 @@ impl Details {
     }
 }
 
+impl Inst {
+    /// Whether all of this instruction's SIMD operands support high registers
+    /// at 512 bits. The lower palette remains available for other encodings.
+    pub(super) fn supports_upper_vectors(self, cpu: super::Cpu, details: &Details) -> bool {
+        match self {
+            Self::Native(id) => details.natives[id].native.supports_upper_vectors(),
+            Self::LoadArg { ty, .. }
+            | Self::Load(ty, ..)
+            | Self::Store(ty, ..)
+            | Self::DebugStore(ty, ..)
+            | Self::StoreArg(_, ty, _) => matches!(ty, Type::Vector(_)),
+            Self::Masked(id) => {
+                let access = &details.masked[id];
+                simd::evex_masked_memory(
+                    cpu,
+                    access.ty.lane().unwrap().bytes(),
+                    access.index.is_some(),
+                )
+            }
+            Self::Copy(..)
+            | Self::SelectVector { .. }
+            | Self::Call { .. }
+            | Self::Ret(_)
+            | Self::Iota(..)
+            | Self::SplatLiteral(..)
+            | Self::PackedMemory(..)
+            | Self::BroadcastMemory(..)
+            | Self::ShiftDwords(..)
+            | Self::VectorShiftImm(..)
+            | Self::PairedShuffle(..)
+            | Self::BranchAny(..)
+            | Self::BranchAll(..)
+            | Self::CheckMask(..)
+            | Self::AnyMask(..)
+            | Self::SelectMask(..)
+            | Self::MaskCompare(..)
+            | Self::MaskCompact(..)
+            | Self::CompactStore { .. } => true,
+            _ => false,
+        }
+    }
+}
+
 impl TargetInst for Inst {
     type Machine = Machine;
     type Details = Details;
@@ -619,7 +662,7 @@ impl TargetInst for Inst {
         // A wider value in a preserved vector register loses its upper lanes.
         let wide = machine.register_bytes > 16;
         let callee = || {
-            let mut regs = abi.volatile | MASKS | abi.volatile_vectors;
+            let mut regs = abi.volatile | MASKS | abi.volatile_vectors | machine.upper_volatile();
             if wide {
                 regs.union_from(abi.saved & vectors(0, 16));
             }
@@ -680,7 +723,7 @@ impl TargetInst for Inst {
         matches!(self, Self::Ret(_))
     }
     fn machine_env(machine: &Machine) -> &'static MachineEnv {
-        machine.abi.env()
+        machine.abi.env(machine.upper_vectors)
     }
     fn spillslot_size(machine: &Machine, class: RegClass) -> usize {
         if class == RegClass::Vector {
