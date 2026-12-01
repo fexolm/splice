@@ -148,8 +148,17 @@ pub(super) fn expand(
             unreachable!()
         };
         let original_ty = &original.ty;
-        if let Binding::Reg(kind, _) = formal {
-            vector_types.extend(kind.vector_witness(original_ty, &root, &types));
+        match formal {
+            Binding::Reg(kind, _) => {
+                vector_types.extend(kind.vector_witness(original_ty, &root, &types));
+            }
+            Binding::SimdArray(kind, _) => {
+                let Type::Array(array) = &**original_ty else {
+                    unreachable!("SIMD array parameter")
+                };
+                vector_types.extend(kind.vector_witness(&array.elem, &root, &types));
+            }
+            _ => {}
         }
         if matches!(formal, Binding::Host(_)) {
             match pattern {
@@ -175,7 +184,7 @@ pub(super) fn expand(
         } else {
             source_decls.push(emit!(#id: impl #source::Argument));
             source_args.push(emit!(#source::Argument::source(#id)));
-            let writable = matches!(formal, Binding::Reg(_, true));
+            let writable = matches!(formal, Binding::Reg(_, true) | Binding::SimdArray(_, true));
             let prefix = if writable { "mut " } else { "" };
             let source_ty = if let Binding::Columns { writable } = formal {
                 let reference = if writable { "&mut [" } else { "&[" };
@@ -207,8 +216,18 @@ pub(super) fn expand(
             emit!(#id)
         });
         let decl = match formal {
-            Binding::Aggregate(_) | Binding::SimdArray(..) | Binding::Word(_) | Binding::Layout => {
+            Binding::Aggregate(_) | Binding::Word(_) | Binding::Layout => {
                 unreachable!("local used as a formal parameter")
+            }
+            Binding::SimdArray(_, mutable) => {
+                let Type::Array(array) = ty else {
+                    unreachable!("SIMD array parameter")
+                };
+                let len = &array.len;
+                if mutable {
+                    copy_mutable.push(emit!(let #id = #id.copy(__splice_builder)?;));
+                }
+                emit!(#id: &#support::RegisterArray<{#len}>)
             }
             Binding::Host(_) => {
                 host_names.push(id);
@@ -397,6 +416,7 @@ pub(super) fn expand(
         let ty = &param.ty;
         emit!((::std::borrow::ToOwned::to_owned(::core::stringify!(#name)), ::std::format!("const {}: {} = {};", ::core::stringify!(#name), ::core::stringify!(#ty), #source_support::literal(#name))))
     }));
+    let has_array_formals = formals.iter().any(|f| matches!(f, Binding::SimdArray(..)));
     let (source_entry, source_body_method) = if !print {
         // A caller's `print` shows the call as written.
         let nested_source = columns.is_none().then(|| emit! {
@@ -455,9 +475,12 @@ pub(super) fn expand(
     };
     let kinds = emit!(const { &[#(#buffer_kinds),*] });
     let typed_helper = matches!(result_type, Scalar::Vector(_) | Scalar::Mask(_))
-        || formals
-            .iter()
-            .any(|f| matches!(f, Binding::Reg(Scalar::Vector(_) | Scalar::Mask(_), _)));
+        || formals.iter().any(|f| {
+            matches!(
+                f,
+                Binding::Reg(Scalar::Vector(_) | Scalar::Mask(_), _) | Binding::SimdArray(..)
+            )
+        });
     if typed_helper && context.is_some() {
         return Err(Error::new_spanned(
             sig,
@@ -494,15 +517,7 @@ pub(super) fn expand(
             }
         }
     });
-    let public_abi = abi::generate(&root, vis, sig, &parameters, unit_result, context.as_ref());
-    // Rust requires lifetime parameters before the backend type; the backend
-    // is still the first argument at the usual lifetime-elided turbofish.
-    let mut compile_generics = public_abi.build_generics.clone();
     let backend = emit!(__SpliceCodegen);
-    let lifetimes = compile_generics.lifetimes().count();
-    compile_generics
-        .params
-        .insert(lifetimes, syn::parse_quote!(#backend: #root::Codegen));
     let callback = emit!(::std::boxed::Box::new(move |__splice_builder| __stage_body #fish (#(#host_names,)* __splice_builder)));
     let frontend = emit!(#root::frontend);
     let value_args = host_names
@@ -641,8 +656,14 @@ pub(super) fn expand(
             build_type,
             signature,
             items,
-            ..
-        } = public_abi;
+            build_generics: mut compile_generics,
+        } = abi::generate(&root, vis, sig, &parameters, unit_result, context.as_ref());
+        // Rust requires lifetime parameters before the backend type, which
+        // remains first at the usual lifetime-elided turbofish.
+        let lifetimes = compile_generics.lifetimes().count();
+        compile_generics
+            .params
+            .insert(lifetimes, syn::parse_quote!(#backend: #root::Codegen));
         emit! {
             #items
 
@@ -696,6 +717,13 @@ pub(super) fn expand(
     } else {
         emit!(#root::__private::__splice_choose_rust)
     };
+    // Printed array call arguments are strings, which cannot infer the
+    // callee's packet length. Keep that invocation as written in the listing.
+    let source_dispatch = if has_array_formals {
+        emit!(#root::__private::__splice_choose_rust)
+    } else {
+        emit!(#root::__private::__splice_choose_kernel)
+    };
     let generated = emit! {
         #(#[#gates])*
         #module_vis mod #name {
@@ -709,6 +737,8 @@ pub(super) fn expand(
             #vis const __SPLICE_RETURNS_SCALAR: bool = #scalar_result;
             #[doc(hidden)]
             #vis use #root::__private::__splice_choose_kernel as __splice_dispatch;
+            #[doc(hidden)]
+            #vis use #source_dispatch as __splice_source_dispatch;
             #context_sign
             #context_exports
             #entry_points
@@ -814,6 +844,11 @@ fn parameter<'a>(arg: &'a FnArg, types: &[&Ident], name: Ident) -> Result<abi::P
         unreachable!("callers pass a method receiver separately")
     };
     let mutable = matches!(&*arg.pat, Pat::Ident(pat) if pat.mutability.is_some());
+    let simd_array = match &*arg.ty {
+        Type::Array(array) => Scalar::from_type(&array.elem, types)
+            .filter(|kind| matches!(kind, Scalar::Vector(_) | Scalar::Mask(_))),
+        _ => None,
+    };
     let binding = match arg.attrs.as_slice() {
         [attr] if matches!(&attr.meta, Meta::Path(p) if p.is_ident("comptime")) => Binding::Host(0),
         [attr] if matches!(&attr.meta, Meta::List(list) if list.path.is_ident("columns")) => {
@@ -839,6 +874,10 @@ fn parameter<'a>(arg: &'a FnArg, types: &[&Ident], name: Ident) -> Result<abi::P
             .is_some_and(|t| t.is_scalar() || matches!(t, Scalar::Vector(_) | Scalar::Mask(_))) =>
         {
             Binding::Reg(Scalar::from_type(&arg.ty, types).unwrap(), mutable)
+        }
+        [] if simd_array.is_some() => {
+            named(&arg.pat)?;
+            Binding::SimdArray(simd_array.unwrap(), mutable)
         }
         [] if record_param(&arg.ty).is_some() => {
             if mutable && matches!(&*arg.ty, Type::Reference(_)) {

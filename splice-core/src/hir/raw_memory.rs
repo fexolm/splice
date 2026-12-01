@@ -15,6 +15,14 @@ pub enum RawMemory {
     Write(ScalarType),
     StoreI32Vector,
     GatherI32Vector,
+    /// Read active native addresses, using the final operand as the fallback.
+    GatherAddressSelect {
+        signed: bool,
+    },
+    /// Write the final operand to the active native addresses.
+    ScatterAddressSelect {
+        signed: bool,
+    },
     Address,
 }
 
@@ -32,6 +40,18 @@ impl RawMemory {
             Self::StoreI32Vector | Self::GatherI32Vector => {
                 &[RawPtr, ValueType::Vector(ScalarType::I32)]
             }
+            Self::GatherAddressSelect { signed: true }
+            | Self::ScatterAddressSelect { signed: true } => &[
+                ValueType::Vector(ScalarType::U64),
+                ValueType::Mask(ScalarType::I64),
+                ValueType::Vector(ScalarType::I64),
+            ],
+            Self::GatherAddressSelect { signed: false }
+            | Self::ScatterAddressSelect { signed: false } => &[
+                ValueType::Vector(ScalarType::U64),
+                ValueType::Mask(ScalarType::U64),
+                ValueType::Vector(ScalarType::U64),
+            ],
         }
     }
 
@@ -41,7 +61,15 @@ impl RawMemory {
             Self::Read(ty) => Some(ValueType::Scalar(ty)),
             Self::Address => Some(ValueType::Scalar(ScalarType::Index)),
             Self::GatherI32Vector => Some(ValueType::Vector(ScalarType::I32)),
-            Self::Dealloc | Self::Write(_) | Self::StoreI32Vector => None,
+            Self::GatherAddressSelect { signed } => Some(ValueType::Vector(if signed {
+                ScalarType::I64
+            } else {
+                ScalarType::U64
+            })),
+            Self::Dealloc
+            | Self::Write(_)
+            | Self::StoreI32Vector
+            | Self::ScatterAddressSelect { .. } => None,
         }
     }
 

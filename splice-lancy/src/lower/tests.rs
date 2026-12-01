@@ -7,7 +7,7 @@ mod simd;
 /// Stage `body` directly with the host vector width, as `Lancy::stage` does.
 fn build(signature: Signature<'_>, body: Body<'_>) -> splice_core::Result<Function> {
     let body = splice_core::validate::validated(signature, body, None);
-    stage(signature, body, options().target.vector_bytes(), None).map(|(function, _)| function)
+    stage(signature, body, options().target.vector_bytes(), None).map(|body| body.graph)
 }
 
 /// This machine's `SPLICE_SIMD` target in the mode of this test build.
@@ -415,7 +415,13 @@ fn checked_nested_call_preserves_writes_before_failure() {
             &[BufferKind::READ_I32, BufferKind::WRITE_I32],
         ),
         splice_core::BuildOptions::host(splice_core::Mode::Release).unwrap(),
-        |_, _| Ok((graph, None)),
+        |_, _| {
+            Ok(Lowered {
+                graph,
+                source: None,
+                uses_native_addresses: false,
+            })
+        },
     )
     .unwrap();
     let mut out = [0];

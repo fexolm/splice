@@ -240,6 +240,10 @@ pub(super) fn emit(
                     simd::raw_i32(&mut b, m, &vars, dst, args);
                     continue;
                 }
+                if matches!(op, GatherAddressSelect { .. } | ScatterAddressSelect { .. }) {
+                    simd::raw_addresses(&mut b, m, &vars, dst, args);
+                    continue;
+                }
                 let args: Vec<_> = args.iter().map(|&reg| b.use_var(var(reg))).collect();
                 let result = match op {
                     Alloc | Realloc | Dealloc => {
@@ -275,7 +279,10 @@ pub(super) fn emit(
                         b.ins().store(MemFlags::trusted(), args[1], args[0], 0);
                         None
                     }
-                    StoreI32Vector | GatherI32Vector => unreachable!(),
+                    StoreI32Vector
+                    | GatherI32Vector
+                    | GatherAddressSelect { .. }
+                    | ScatterAddressSelect { .. } => unreachable!(),
                 };
                 if let Some(dst) = dst {
                     b.def_var(var(dst), result.expect("a validated raw memory result"));

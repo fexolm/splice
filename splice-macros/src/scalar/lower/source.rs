@@ -271,7 +271,13 @@ impl Lower<'_> {
                         }
                     );
                     return if p.qself.is_none() && !p.path.is_ident(self.name) {
-                        Ok(self.dispatch_call(p, kernel, syntax))
+                        Ok(super::calls::select_free(
+                            root,
+                            p,
+                            &format_ident!("__splice_source_dispatch"),
+                            kernel,
+                            syntax,
+                        ))
                     } else {
                         Ok(kernel)
                     };

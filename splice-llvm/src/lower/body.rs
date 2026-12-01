@@ -957,6 +957,27 @@ impl<'a, 'ctx> Body<'a, 'ctx> {
                 let indices = self.value(args[1])?.into_vector_value();
                 self.gather_i32_ptr(base, indices)?.into()
             }
+            GatherAddressSelect { signed } | ScatterAddressSelect { signed } => {
+                let element = if signed {
+                    ScalarType::I64
+                } else {
+                    ScalarType::U64
+                };
+                let addresses = self.value(args[0])?.into_vector_value();
+                let mask = self.value(args[1])?.into_vector_value();
+                let data = self.value(args[2])?.into_vector_value();
+                let Some(gathered) = self.address_memory(
+                    element,
+                    addresses,
+                    mask,
+                    data,
+                    matches!(op, GatherAddressSelect { .. }),
+                )?
+                else {
+                    return Ok(());
+                };
+                gathered.into()
+            }
             Write(ty) => {
                 let base = self.value(args[0])?.into_pointer_value();
                 let mut value = self.value(args[1])?;

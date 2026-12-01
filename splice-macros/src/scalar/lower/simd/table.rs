@@ -22,6 +22,7 @@ impl Owner {
 pub(super) enum Param {
     Buffer,
     I32Ptr,
+    NativeAddresses,
     Splat,
     Count,
     Offset,
@@ -173,6 +174,34 @@ registry! {
             emit!({
                 let (ptr, indices) = (#ptr, #indices);
                 __splice_builder.raw_memory(__SpliceRaw::GatherI32Vector, &[ptr, indices])?
+            })
+        },
+    },
+    (Owner::Lane, "gather_addr_select") => Signature {
+        receiver: false,
+        params: &[Param::NativeAddresses, Param::Mask, Param::Vector],
+        result: Output::Vector,
+        lower: |values| {
+            let [addresses, mask, fallback] = values else { unreachable!("address gather operands") };
+            emit!({
+                let (addresses, mask, fallback) = (#addresses, #mask, #fallback);
+                __splice_builder.raw_memory(__SpliceRaw::GatherAddressSelect {
+                    signed: __splice_element.is_signed(),
+                }, &[addresses, mask, fallback])?
+            })
+        },
+    },
+    (Owner::Lane, "scatter_addr_select") => Signature {
+        receiver: true,
+        params: &[Param::NativeAddresses, Param::Mask],
+        result: Output::Unit,
+        lower: |values| {
+            let [value, addresses, mask] = values else { unreachable!("address scatter operands") };
+            emit!({
+                let (value, addresses, mask) = (#value, #addresses, #mask);
+                __splice_builder.raw_memory(__SpliceRaw::ScatterAddressSelect {
+                    signed: __splice_element.is_signed(),
+                }, &[addresses, mask, value])?
             })
         },
     },

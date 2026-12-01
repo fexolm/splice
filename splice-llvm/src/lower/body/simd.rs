@@ -722,6 +722,58 @@ impl<'ctx> Body<'_, 'ctx> {
         self.load_lanes(element, address, true, None)
     }
 
+    pub(super) fn address_memory(
+        &self,
+        element: ScalarType,
+        addresses: VectorValue<'ctx>,
+        mask: VectorValue<'ctx>,
+        data: VectorValue<'ctx>,
+        gather: bool,
+    ) -> Built<Option<VectorValue<'ctx>>> {
+        let pointers = self
+            .ctx
+            .ptr_type(inkwell::AddressSpace::default())
+            .vec_type(self.lanes(element));
+        let address = self
+            .builder
+            .build_int_to_ptr(addresses, pointers, "addresses")?
+            .into();
+        // The unchecked entry guarantees active lanes are valid and aligned.
+        // Both intrinsics leave inactive addresses undereferenced.
+        if gather {
+            self.load_lanes(
+                element,
+                address,
+                true,
+                Some(Masked {
+                    mask,
+                    passthrough: data,
+                }),
+            )
+            .map(Some)
+        } else {
+            self.store_masked_lanes("llvm.masked.scatter", element, address, mask, data)?;
+            Ok(None)
+        }
+    }
+
+    fn store_masked_lanes(
+        &self,
+        name: &'static str,
+        element: ScalarType,
+        address: BasicValueEnum<'ctx>,
+        mask: VectorValue<'ctx>,
+        value: VectorValue<'ctx>,
+    ) -> Built<()> {
+        let (decl, align) = self.masked_intrinsic(name, element, address)?;
+        self.builder.build_call(
+            decl,
+            &[value.into(), address.into(), align, mask.into()],
+            "",
+        )?;
+        Ok(())
+    }
+
     fn load_lanes(
         &self,
         element: ScalarType,
@@ -955,13 +1007,7 @@ impl<'ctx> memory::Primitives for Body<'_, 'ctx> {
             Address::Offset(_) => "llvm.masked.store",
             Address::Indices(_) => "llvm.masked.scatter",
         };
-        let (decl, align) = self.masked_intrinsic(name, s.element, address)?;
-        self.builder.build_call(
-            decl,
-            &[value.into(), address.into(), align, mask.into()],
-            "",
-        )?;
-        Ok(())
+        self.store_masked_lanes(name, s.element, address, mask, value)
     }
     fn compress_store(
         &mut self,

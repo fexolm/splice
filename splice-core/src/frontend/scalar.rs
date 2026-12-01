@@ -6,6 +6,40 @@ use std::{cell::Cell, marker::PhantomData, rc::Rc};
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct Host<T>(pub T);
+
+/// Builder-time storage for a fixed packet of SIMD register handles.
+#[doc(hidden)]
+pub struct RegisterArray<const N: usize>(Vec<Reg>);
+
+impl<const N: usize> RegisterArray<N> {
+    pub fn literal(slots: [Reg; N]) -> Self {
+        Self(Vec::from(slots))
+    }
+
+    pub fn repeat(value: Reg) -> crate::Result<Self> {
+        let mut slots = Vec::new();
+        for _ in 0..N {
+            specialization_step()?;
+            slots.push(value);
+        }
+        Ok(Self(slots))
+    }
+
+    pub fn copy(&self, builder: &mut dyn KernelBuilder) -> crate::Result<Self> {
+        self.0
+            .iter()
+            .map(|&slot| builder.copy(slot))
+            .collect::<crate::Result<_>>()
+            .map(Self)
+    }
+
+    pub fn get(&self, index: usize) -> crate::Result<Reg> {
+        self.0
+            .get(index)
+            .copied()
+            .ok_or_else(|| crate::BuildError::staging("SIMD array index is out of bounds"))
+    }
+}
 /// A host value that a kernel uses at run time.
 #[doc(hidden)]
 pub trait ScalarConstant {

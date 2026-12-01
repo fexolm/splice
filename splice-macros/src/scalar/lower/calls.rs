@@ -43,7 +43,10 @@ impl Lower<'_> {
         let values = c
             .args
             .iter()
-            .map(|a| self.expr(a))
+            .map(|a| match self.simd_array_argument(a) {
+                Some(array) => Ok(array),
+                None => self.expr(a),
+            })
             .collect::<Result<Vec<_>>>()?;
         let trait_owner = crate::scalar::methods::trait_path(p);
         let method = trait_owner.is_none() && crate::scalar::methods::method_path(p);
@@ -120,6 +123,13 @@ impl Lower<'_> {
             }
             emit!(#path::__splice_call #fish)
         };
+        let has_arrays = values.iter().any(|v| v.stage == Stage::SimdArray);
+        if has_arrays && (method || trait_owner.is_some() || (!named && !recursive)) {
+            return err(
+                c,
+                "SIMD array arguments require an inlined free kernel function",
+            );
+        }
         let all_known = named && values.iter().all(|v| v.stage.is_host());
         let original_args = values.iter().map(|v| v.code.clone()).collect::<Vec<_>>();
         let mut args = Vec::new();
@@ -147,7 +157,8 @@ impl Lower<'_> {
                         "runtime value passed to a comptime parameter",
                     ));
                 }),
-                (None, Stage::Reg(_) | Stage::Buffer(_)) => value.code,
+                (None | Some(Binding::SimdArray(..)), Stage::SimdArray)
+                | (None, Stage::Reg(_) | Stage::Buffer(_)) => value.code,
                 _ => {
                     return err(
                         expr,
@@ -226,7 +237,13 @@ impl Lower<'_> {
             let native = self.import_call(p, &args);
             emit!({ #check if #published() { #target(#(#args,)* __splice_builder)? } else { #native } })
         } else if named {
-            let native = self.import_call(p, &args);
+            let native = if has_arrays {
+                emit!(::core::result::Result::Err::<#root::hir::Reg, _>(
+                    #root::BuildError::unsupported("SIMD array arguments to an opaque Rust call")
+                )?)
+            } else {
+                self.import_call(p, &args)
+            };
             self.dispatch_call(p, staged_call(&args), native)
         } else {
             staged_call(&args)

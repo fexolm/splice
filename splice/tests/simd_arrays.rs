@@ -1,9 +1,81 @@
 use splice::hir::{Instr, SimdOp};
-use splice::std::intrinsics::simd::Lane;
+use splice::std::intrinsics::simd::{Lane, Mask};
 use splice::{BuildError, BuildOptions, CallError, Codegen, Executable, Mode, Trap, kernel};
 
 const SLOTS: usize = 2;
 const UNTOUCHED: i64 = -999;
+
+#[kernel]
+fn select_packet<const N: usize>(mut values: [Lane<i64>; N], flags: [Mask<i64>; N]) -> Lane<i64> {
+    values[0] += Lane::<i64>::splat(5);
+    flags[N - 1].select(values[0], values[N - 1])
+}
+
+#[kernel]
+fn relay_packet<const N: usize>(values: [Lane<i64>; N], flags: [Mask<i64>; N]) -> Lane<i64> {
+    let selected: Lane<i64> = select_packet(values, flags);
+    selected
+}
+
+#[kernel(print)]
+fn run_packet(input: &[i64], active: u64, out: &mut [i64]) {
+    let width = Lane::<i64>::element_width();
+    let data = Lane::<i64>::load(input, 0);
+    let mut values = [data; SLOTS];
+    values[1] += Lane::<i64>::splat(3);
+    let flags = [
+        !Mask::<i64>::from_bitmask(active),
+        Mask::<i64>::from_bitmask(active),
+    ];
+    let result: Lane<i64> = relay_packet(values, flags);
+    result.store(out, 0);
+    values[0].store(out, width);
+}
+
+#[test]
+fn helpers_inline_const_sized_lane_and_mask_packets() {
+    let listing = run_packet::print().unwrap();
+    assert!(listing.contains("relay_packet(values, flags)"), "{listing}");
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = run_packet::ir_with_options(options).unwrap();
+        assert_eq!(ir.buffer_kinds().len(), 2);
+        assert!(ir.instructions().iter().all(|inst| !matches!(
+            inst,
+            Instr::Load { .. }
+                | Instr::Store { .. }
+                | Instr::RawMemory { .. }
+                | Instr::Call { .. }
+                | Instr::RustCall { .. }
+        )));
+        let direct =
+            run_packet::build_with_options::<B>(options, run_packet::BuildArgs {}).unwrap();
+        let portable = B::compile(&ir).unwrap();
+        let width = options.target.vector_bytes() / size_of::<i64>();
+        let input: Vec<_> = (0..width as i64).map(|lane| lane - 5).collect();
+        for code in [&direct, &portable] {
+            let mut out = vec![UNTOUCHED; 2 * width];
+            code.call(run_packet::CallArgs {
+                input: &input,
+                active: 0x55,
+                out: &mut out,
+            })
+            .unwrap();
+            assert_eq!(
+                out[..width],
+                input
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| v + if i % 2 == 0 { 5 } else { 3 })
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(out[width..], input);
+        }
+    }
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
 
 #[kernel(print)]
 fn carry(#[comptime] slot: usize, src: &[i64], dst: &mut [i64]) {

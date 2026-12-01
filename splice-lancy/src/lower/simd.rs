@@ -502,6 +502,21 @@ impl Builder {
         })
     }
 
+    pub(super) fn address_vector(&mut self, addresses: Value) -> VectorAddress {
+        // Indexed Lancy memory takes signed element offsets. Dividing the
+        // aligned native addresses by eight places every offset in 0..2^61.
+        // Scaling them back from a null base restores every address bit.
+        let shift = self.splat_bits(Lane::U64, 3);
+        let offsets = self.value(Op::Bin(Binary::Shr, addresses, shift));
+        let indices = self.value(Op::Bitcast(Type::Vector(Lane::I64), offsets));
+        let zero = self.value(Op::literal(Lane::Usize, 0));
+        let base = self.value(Op::Bitcast(Type::Ptr, zero));
+        VectorAddress {
+            base,
+            indices: Some(indices),
+        }
+    }
+
     /// The address of the lanes at `at` in the slice.
     fn vector_address(&mut self, s: Region, at: Address<Value, Value>) -> VectorAddress {
         let e = s.element;

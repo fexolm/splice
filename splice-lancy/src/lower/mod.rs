@@ -89,7 +89,7 @@ pub(crate) fn stage(
     body: Body<'_>,
     vector_bytes: usize,
     debug: Option<&mut Vec<DebugSource>>,
-) -> splice_core::Result<(Function, Option<&'static KernelSource>)> {
+) -> splice_core::Result<Lowered> {
     let mut debug = debug;
     let sources = debug.as_deref_mut().map(std::mem::take);
     let mut builder = Builder::new(signature, true, vector_bytes, sources)?;
@@ -104,26 +104,32 @@ pub(crate) fn stage(
 /// Lower a verified portable function and its callees. Preserve shared
 /// callee identities. Raw invocation of the result must uphold Splice's
 /// slice contract: immutable buffers may overlap and writable buffers have
-/// exclusive access.
+/// exclusive access. The caller must also uphold any raw-memory preconditions
+/// of the portable function.
 pub fn lower(
     root: &splice_core::Function,
     target: &splice_core::Target,
 ) -> splice_core::Result<hir::Function> {
-    lower_with(root, target.vector_bytes(), None)
+    lower_with(root, target.vector_bytes(), None).map(|body| body.graph)
 }
 
 pub(crate) fn lower_with(
     root: &splice_core::Function,
     vector_bytes: usize,
     debug: Option<&mut Vec<DebugSource>>,
-) -> splice_core::Result<hir::Function> {
-    let (graph, _) = stage(
+) -> splice_core::Result<Lowered> {
+    stage(
         root.signature(),
         Box::new(|b| splice_core::hir::replay(root, b)),
         vector_bytes,
         debug,
-    )?;
-    Ok(graph)
+    )
+}
+
+pub(crate) struct Lowered {
+    pub graph: Function,
+    pub source: Option<&'static KernelSource>,
+    pub uses_native_addresses: bool,
 }
 
 impl Builder {
@@ -214,6 +220,7 @@ impl Builder {
             buffers: kinds.len(),
             graph,
             source: None,
+            uses_native_addresses: false,
             callees: HashMap::new(),
             functions: HashMap::new(),
             root,
@@ -249,9 +256,14 @@ impl Builder {
         Ok(builder)
     }
 
-    fn finish(self) -> splice_core::Result<(Function, Option<&'static KernelSource>)> {
+    fn finish(self) -> splice_core::Result<Lowered> {
         let source = self.source;
-        Ok((self.seal()?, source))
+        let uses_native_addresses = self.uses_native_addresses;
+        Ok(Lowered {
+            graph: self.seal()?,
+            source,
+            uses_native_addresses,
+        })
     }
 
     /// Stage a nested function sharing this build's caches.
@@ -268,6 +280,7 @@ impl Builder {
         std::mem::swap(&mut child.functions, &mut self.functions);
         self.debug = child.debug.take();
         staged?;
+        self.uses_native_addresses |= child.uses_native_addresses;
         Ok(Arc::new(child.seal()?))
     }
 }
@@ -303,6 +316,7 @@ struct Builder {
     buffers: usize,
     graph: Function,
     source: Option<&'static KernelSource>,
+    uses_native_addresses: bool,
     callees: HashMap<Specialization, Arc<Function>>,
     /// Lowered portable callees, by identity.
     functions: HashMap<*const splice_core::Function, (Arc<splice_core::Function>, Arc<Function>)>,
@@ -1171,6 +1185,28 @@ impl KernelBuilder for Builder {
             GatherI32Vector => {
                 let (base, indices) = (self.read(args[0]), self.read(args[1]));
                 self.gather_i32(base, indices)
+            }
+            GatherAddressSelect { .. } | ScatterAddressSelect { .. } => {
+                self.uses_native_addresses = true;
+                let addresses = self.read(args[0]);
+                let mask = self.read(args[1]);
+                let data = self.read(args[2]);
+                let address = self.address_vector(addresses);
+                // Only the unchecked entry may reach this memory access.
+                // It guarantees the alignment and validity of active lanes.
+                Op::Simd(if matches!(op, GatherAddressSelect { .. }) {
+                    hir::Simd::MaskedLoad {
+                        address,
+                        mask,
+                        passthrough: data,
+                    }
+                } else {
+                    hir::Simd::MaskedStore {
+                        address,
+                        mask,
+                        value: data,
+                    }
+                })
             }
             Write(ty) => {
                 let ptr = self.read(args[0]);

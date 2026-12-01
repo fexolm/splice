@@ -32,9 +32,8 @@ impl Backend for Lancy {
     ) -> splice_core::Result<Self::Output> {
         let _span = tracing::debug_span!(target: "splice_core::compile", "compile", backend = "lancy", input = "portable").entered();
         LancyKernel::compile(function.signature(), options, |vector_bytes, debug| {
-            let graph = tracing::debug_span!(target: "splice_core::compile", "lower_lancy_hir")
-                .in_scope(|| lower::lower_with(function, vector_bytes, debug))?;
-            Ok((graph, function.source()))
+            tracing::debug_span!(target: "splice_core::compile", "lower_lancy_hir")
+                .in_scope(|| lower::lower_with(function, vector_bytes, debug))
         })
     }
 }
@@ -52,22 +51,23 @@ impl LancyKernel {
         lower: impl FnOnce(
             usize,
             Option<&mut Vec<lower::DebugSource>>,
-        ) -> splice_core::Result<(
-            lancy::hir::Function,
-            Option<&'static splice_core::frontend::KernelSource>,
-        )>,
+        ) -> splice_core::Result<lower::Lowered>,
     ) -> splice_core::Result<Self> {
         let target = options.target;
         let mut sources = Vec::new();
         let debug = options.debug();
-        let (hir, source) = lower(target.vector_bytes(), debug.then_some(&mut sources))?;
+        let lower::Lowered {
+            graph: hir,
+            source,
+            uses_native_addresses,
+        } = lower(target.vector_bytes(), debug.then_some(&mut sources))?;
         let mut compile_options = lancy::CompileOptions::new(target);
         if debug {
             compile_options = compile_options.with_debug();
         }
         let code = Kernel::compile(&hir, &compile_options)
             .map_err(|e| splice_core::BuildError::backend("lancy", e))?;
-        let requires_unsafe = code.uses_heap_calls();
+        let requires_unsafe = code.uses_heap_calls() || uses_native_addresses;
         let requires_drop_scope = code.uses_call_scratch() && contains_destructors(&hir);
         let mut publish = splice_jit::Publish::new(debug);
         if debug {

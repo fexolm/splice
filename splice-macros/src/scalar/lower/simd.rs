@@ -417,6 +417,9 @@ impl Lower<'_> {
                 Ok(value.code)
             }
             Param::I32Ptr => self.operand(arg, Scalar::RawPtr(Primitive::I32)),
+            Param::NativeAddresses => {
+                self.operand(arg, Scalar::Vector(Elem::Named(Primitive::U64)))
+            }
             Param::Splat => {
                 let value = self.expr(arg)?;
                 // A runtime scalar splats to lanes of its type.

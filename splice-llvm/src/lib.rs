@@ -590,6 +590,66 @@ mod tests {
     }
 
     #[test]
+    fn native_address_memory_emits_predicated_pointer_vector_intrinsics() {
+        use splice_core::{
+            frontend::{self, KernelBuilder},
+            hir::{RawMemory, ScalarType, Simd, SimdOp},
+        };
+        let kinds = [BufferKind::new(ScalarType::U64, false)];
+        let signature = Signature::new(&[ScalarType::U64], ScalarType::I32, &kinds);
+        fn stage(b: &mut dyn KernelBuilder) -> splice_core::Result<()> {
+            let op = |op| Simd {
+                element: ScalarType::U64,
+                op,
+            };
+            let first = b.constant(Constant::from(0usize))?;
+            let bits = b.arg(0)?;
+            let mask = b.simd(op(SimdOp::MaskFromBitmask), &[bits])?.unwrap();
+            let addresses = b.simd(op(SimdOp::Load(b.buffer(0)?)), &[first])?.unwrap();
+            let fallback = b.simd(op(SimdOp::Splat(42)), &[])?.unwrap();
+            let values = b
+                .raw_memory(
+                    RawMemory::GatherAddressSelect { signed: false },
+                    &[addresses, mask, fallback],
+                )?
+                .unwrap();
+            b.raw_memory(
+                RawMemory::ScatterAddressSelect { signed: false },
+                &[addresses, mask, values],
+            )?;
+            let zero = b.constant(Constant::from(0))?;
+            b.ret(zero)
+        }
+        let options = options();
+        let ir = frontend::materialize(signature, Box::new(stage), options).unwrap();
+        let machine = target::Machine::new(&options.target);
+        let target = target::machine(&options.target, false).unwrap();
+        let ctx = Context::create();
+        let n = ScalarType::U64.lanes(options.target.vector_bytes());
+        for direct in [false, true] {
+            let module = build_module(&ctx, &target, machine, |ctx, m| {
+                if direct {
+                    lower::populate(ctx, m, machine, signature, stage, false).map(drop)
+                } else {
+                    lower::populate_function(ctx, m, machine, &ir, false).map(drop)
+                }
+            })
+            .unwrap();
+            let text = module.print_to_string().to_string();
+            assert!(text.contains(&format!("inttoptr <{n} x i64>")), "{text}");
+            for op in ["gather", "scatter"] {
+                let intrinsic = format!("@llvm.masked.{op}.v{n}i64.v{n}p0(");
+                assert!(
+                    text.lines().any(|line| line.contains("call ")
+                        && line.contains(&intrinsic)
+                        && line.contains(&format!("<{n} x i1> %"))),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn masked_memory_emits_intrinsics_and_preserves_ordered_errors() {
         use splice_core::{
             frontend::{self, KernelBuilder},

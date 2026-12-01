@@ -27,6 +27,48 @@ fn both(
     ]
 }
 
+#[test]
+fn native_address_memory_lowers_with_the_same_predicate_on_both_accesses() {
+    use splice_core::hir::RawMemory;
+    let kinds = [BufferKind::new(ScalarType::U64, false)];
+    for graph in both(1, &kinds, |b| {
+        let op = |op| Simd {
+            element: ScalarType::U64,
+            op,
+        };
+        let first = b.constant(Constant::from(0usize))?;
+        let bits = b.cast(b.arg(0)?, ScalarType::U64)?;
+        let mask = b.simd(op(SimdOp::MaskFromBitmask), &[bits])?.unwrap();
+        let addresses = b.simd(op(SimdOp::Load(b.buffer(0)?)), &[first])?.unwrap();
+        let fallback = b.simd(op(SimdOp::Splat(42)), &[])?.unwrap();
+        let values = b
+            .raw_memory(
+                RawMemory::GatherAddressSelect { signed: false },
+                &[addresses, mask, fallback],
+            )?
+            .unwrap();
+        b.raw_memory(
+            RawMemory::ScatterAddressSelect { signed: false },
+            &[addresses, mask, values],
+        )?;
+        let zero = b.constant(Constant::from(0))?;
+        b.ret(zero)
+    }) {
+        let mut accesses = graph
+            .blocks()
+            .flat_map(|block| graph.instructions(block))
+            .filter_map(|inst| match *graph.op(inst) {
+                Op::Simd(
+                    V::MaskedLoad { address, mask, .. } | V::MaskedStore { address, mask, .. },
+                ) if address.indices.is_some() => Some(mask),
+                _ => None,
+            });
+        let mask = accesses.next().unwrap();
+        assert_eq!(accesses.next(), Some(mask));
+        assert_eq!(accesses.next(), None);
+    }
+}
+
 fn u16_op(op: SimdOp) -> Simd {
     Simd {
         element: ScalarType::U16,
@@ -115,7 +157,13 @@ fn packed_load_and_store_have_an_ordered_short_store_exit() {
         let kernel = crate::LancyKernel::compile(
             Signature::new(&[ScalarType::I32; 1], ScalarType::I32, &kinds),
             splice_core::BuildOptions::host(splice_core::Mode::Release).unwrap(),
-            |_, _| Ok((graph, None)),
+            |_, _| {
+                Ok(Lowered {
+                    graph,
+                    source: None,
+                    uses_native_addresses: false,
+                })
+            },
         )
         .unwrap();
         let lanes = ScalarType::U16.lanes(options().target.vector_bytes());
@@ -164,7 +212,13 @@ fn scatter_addresses_unsigned_u16_and_stops_at_the_first_active_error() {
         let kernel = crate::LancyKernel::compile(
             Signature::new(&[ScalarType::I32; 0], ScalarType::I32, &kinds),
             splice_core::BuildOptions::host(splice_core::Mode::Release).unwrap(),
-            |_, _| Ok((graph, None)),
+            |_, _| {
+                Ok(Lowered {
+                    graph,
+                    source: None,
+                    uses_native_addresses: false,
+                })
+            },
         )
         .unwrap();
         let mut indices = vec![0; ScalarType::U16.lanes(options().target.vector_bytes())];
@@ -208,7 +262,13 @@ fn masked_contiguous_store_never_wraps_an_invalid_offset_to_zero() {
         let kernel = crate::LancyKernel::compile(
             Signature::new(&[ScalarType::I32; 1], ScalarType::I32, &kinds),
             splice_core::BuildOptions::host(splice_core::Mode::Release).unwrap(),
-            |_, _| Ok((graph, None)),
+            |_, _| {
+                Ok(Lowered {
+                    graph,
+                    source: None,
+                    uses_native_addresses: false,
+                })
+            },
         )
         .unwrap();
         let mut dst = [8, 9];
@@ -262,7 +322,13 @@ fn vectors_and_masks_keep_their_element_type_across_a_join() {
         let kernel = crate::LancyKernel::compile(
             Signature::new(&[ScalarType::I32; 1], ScalarType::I32, &kinds),
             splice_core::BuildOptions::host(splice_core::Mode::Release).unwrap(),
-            |_, _| Ok((graph, None)),
+            |_, _| {
+                Ok(Lowered {
+                    graph,
+                    source: None,
+                    uses_native_addresses: false,
+                })
+            },
         )
         .unwrap();
         for (input, expected) in [(1, 1.25), (0, 3.0)] {

@@ -281,7 +281,7 @@ impl Op {
                 let ty = operand(v)?;
                 let bitcast = matches!(self, Self::Bitcast(..));
                 match (ty, to) {
-                    (Type::Ptr, Type::U64 | Type::Usize) if bitcast => {}
+                    (Type::Ptr, Type::U64 | Type::Usize) | (Type::Usize, Type::Ptr) if bitcast => {}
                     (Type::Ptr, _) | (_, Type::Ptr) => {
                         return Err(IrError::PointerCast { inst, from: ty, to });
                     }

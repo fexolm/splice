@@ -112,6 +112,7 @@ enum Stage {
     Word(Scalar),
     Reg(Scalar),
     Buffer(BufferType),
+    SimdArray,
     Layout,
     Unit,
     Never,

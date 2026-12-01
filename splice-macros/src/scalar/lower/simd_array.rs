@@ -1,4 +1,4 @@
-//! Fixed local SIMD arrays are specialization-time collections of register
+//! Fixed SIMD arrays are specialization-time collections of register
 //! handles. Each mutable slot owns its register, as a named local would.
 use super::{Binding, Lower, Scalar, Stage, Value, err, ungroup};
 use proc_macro2::TokenStream;
@@ -57,6 +57,7 @@ impl Lower<'_> {
         let root = self.root;
         let mutable = name.mutability.is_some();
         let witness = annotation.and_then(|ty| kind.vector_witness(ty, root, self.types));
+        let array_type = emit!(#root::frontend::scalar::RegisterArray);
         let storage = match init {
             Expr::Array(array) => {
                 let values = array
@@ -64,45 +65,41 @@ impl Lower<'_> {
                     .iter()
                     .map(|expr| self.operand(expr, kind))
                     .collect::<Result<Vec<_>>>()?;
-                let copy = mutable.then(|| {
-                    emit!(for __splice_slot in &mut __splice_slots {
-                        *__splice_slot = __splice_builder.copy(*__splice_slot)?;
-                    })
-                });
-                let mutable = mutable.then(|| emit!(mut));
-                emit!({
-                    let #mutable __splice_slots = ::std::vec![#(#values),*];
-                    #copy
-                    __splice_slots
-                })
+                emit!(#array_type::literal([#(#values),*]))
             }
             Expr::Repeat(repeat) => {
                 let value = self.operand(&repeat.expr, kind)?;
                 let len = &repeat.len;
-                let element = if mutable {
-                    emit!(__splice_builder.copy(__splice_value)?)
-                } else {
-                    emit!(__splice_value)
-                };
-                // Do not reserve based on the source's constant length.
-                // The existing iteration budget bounds allocation and IR work.
-                emit!({
-                    let __splice_value = #value;
-                    let mut __splice_slots = ::std::vec::Vec::new();
-                    for _ in 0..#len {
-                        #root::frontend::scalar::specialization_step()?;
-                        __splice_slots.push(#element);
-                    }
-                    __splice_slots
-                })
+                emit!(#array_type::<{#len}>::repeat(#value)?)
             }
             _ => unreachable!("checked array initializer"),
+        };
+        let storage = if mutable {
+            emit!((#storage).copy(__splice_builder)?)
+        } else {
+            storage
         };
         self.declare(name, Binding::SimdArray(kind, mutable));
         Ok(Some(emit! {
             #witness
-            let #id: ::std::vec::Vec<#root::hir::Reg> = #storage;
+            let #id = #storage;
         }))
+    }
+
+    pub(super) fn simd_array_argument(&self, expr: &Expr) -> Option<Value> {
+        let Expr::Path(path) = ungroup(expr) else {
+            return None;
+        };
+        let Binding::SimdArray(_, mutable) = self.binding(path)? else {
+            return None;
+        };
+        // A by-value argument snapshots mutable slots before evaluating the next argument.
+        let code = if mutable {
+            emit!(&#path.copy(__splice_builder)?)
+        } else {
+            emit!(&#path)
+        };
+        Some(Value::new(Stage::SimdArray, code))
     }
 
     fn simd_array_place(&self, index: &ExprIndex) -> Result<Option<Place>> {
@@ -117,12 +114,7 @@ impl Lower<'_> {
             return err(at, "SIMD array index must be known at kernel build time");
         }
         let at = self.known_operand(at, Some(Scalar::Index))?;
-        let root = self.root;
-        let register = emit!({
-            let __splice_index: usize = #at;
-            #array.get(__splice_index).copied().ok_or_else(||
-                #root::BuildError::staging("SIMD array index is out of bounds"))?
-        });
+        let register = emit!(#array.get(#at)?);
         Ok(Some(Place {
             kind,
             mutable,

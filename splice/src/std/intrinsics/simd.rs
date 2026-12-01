@@ -40,6 +40,7 @@ lane_cast_pair!(i32, u32);
 lane_cast_pair!(i32, f32);
 lane_cast_pair!(u32, f32);
 lane_cast_pair!(i64, f64);
+lane_cast_pair!(i64, u64);
 impl LaneCast<u16> for u8 {}
 lane_cast_pair!(u16, i32);
 lane_cast_pair!(u16, u32);
@@ -290,6 +291,36 @@ impl<T: LaneCompress> Lane<T> {
     intrinsic! {
         /// The active lanes in order, zero in the remaining lanes.
         pub fn compress(self, mask: Mask<T>) -> Self
+    }
+}
+
+/// Lane elements that can be gathered or scattered by native address.
+pub trait LaneAddress: LaneElement {}
+impl LaneAddress for i64 {}
+impl LaneAddress for u64 {}
+
+impl<T: LaneAddress> Lane<T> {
+    intrinsic! {
+        /// Read from each active native address. Inactive lanes return
+        /// the corresponding fallback without accessing their addresses.
+        ///
+        /// # Safety
+        /// Each active address must designate aligned, initialized storage
+        /// valid for reading one element. The allocation must remain live
+        /// throughout the access, and the read must obey Rust's aliasing
+        /// rules. Inactive addresses may be null.
+        pub unsafe fn gather_addr_select(addresses: Lane<u64>, mask: Mask<T>, fallback: Self) -> Self
+    }
+    intrinsic! {
+        /// Write each active lane to its native address. Inactive
+        /// addresses are never accessed.
+        ///
+        /// # Safety
+        /// Each active address must designate aligned storage valid for
+        /// writing one element. Active destinations must be distinct and
+        /// the writes must obey Rust's aliasing rules. Inactive addresses
+        /// may be null.
+        pub unsafe fn scatter_addr_select(self, addresses: Lane<u64>, mask: Mask<T>)
     }
 }
 

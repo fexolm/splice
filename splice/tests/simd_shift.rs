@@ -1,7 +1,58 @@
 use core::ops::Shr;
 use splice::hir::{ScalarType, Simd, SimdOp};
-use splice::std::intrinsics::simd::Lane;
+use splice::std::intrinsics::simd::{Lane, Mask};
 use splice::{BuildOptions, CallError, Codegen, Executable, Mode, Trap, kernel};
+
+#[kernel]
+fn signed_high_words(input: &[i64], active: u64, out: &mut [i64], roundtrip: &mut [i64]) {
+    let mask = Mask::<i64>::from_bitmask(active);
+    let signed = Lane::<i64>::load_select(input, 0, mask, Lane::<i64>::splat(-1));
+    let bits = signed.cast::<u64>();
+    (bits >> Lane::<u64>::splat(32)).cast::<i64>().store(out, 0);
+    bits.cast::<i64>().store(roundtrip, 0);
+}
+
+#[test]
+fn signed_unsigned_qword_casts_preserve_bits() {
+    fn check<B: Codegen<Output: Executable>>(options: BuildOptions) {
+        let ir = signed_high_words::ir_with_options(options).unwrap();
+        let direct =
+            signed_high_words::build_with_options::<B>(options, signed_high_words::BuildArgs {})
+                .unwrap();
+        let portable = B::compile(&ir).unwrap();
+        let width = options.target.vector_bytes() / size_of::<i64>();
+        let patterns = [i64::MIN, -0x1234_5678_1234_5678, i64::MAX, 0, i64::MIN + 1];
+        for code in [&direct, &portable] {
+            for start in 0..patterns.len() {
+                let input: Vec<_> = (0..width - 1)
+                    .map(|lane| patterns[(start + lane) % patterns.len()])
+                    .collect();
+                let mut out = vec![0; width];
+                let mut roundtrip = vec![0; width];
+                code.call(signed_high_words::CallArgs {
+                    input: &input,
+                    active: (1 << input.len()) - 1,
+                    out: &mut out,
+                    roundtrip: &mut roundtrip,
+                })
+                .unwrap();
+                let expected: Vec<_> = input.into_iter().chain([-1]).collect();
+                assert_eq!(roundtrip, expected);
+                assert_eq!(
+                    out,
+                    expected
+                        .iter()
+                        .map(|&x| ((x as u64) >> 32) as i64)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+    for mode in [Mode::Debug, Mode::Release] {
+        let options = BuildOptions::host(mode).unwrap();
+        splice_testkit::each_backend!(B => check::<B>(options));
+    }
+}
 
 #[kernel]
 fn shift_lanes(

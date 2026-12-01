@@ -1122,6 +1122,38 @@ impl memory::Primitives for Slices<'_, '_> {
 enum Lanes<'a> {
     Contiguous(Value),
     Indexed(&'a [Value]),
+    NativeAddresses(&'a [Value]),
+}
+
+pub(super) fn raw_addresses(
+    b: &mut FunctionBuilder<'_>,
+    m: Machine,
+    vars: &Registers,
+    dst: Option<Reg>,
+    args: &[Reg],
+) {
+    let mut parts = |reg| -> Chunks { vars.get(reg).iter().map(|&v| b.use_var(v)).collect() };
+    let addresses = parts(args[0]);
+    let mask = parts(args[1]);
+    let data = parts(args[2]);
+    let memory = Memory {
+        m,
+        data: b.ins().iconst(I64, 0),
+        // Signed and unsigned qwords have the same CLIF representation.
+        element: ScalarType::I64,
+        address: Lanes::NativeAddresses(&addresses),
+        mask: Some(&mask),
+        values: dst.is_none().then_some(&data),
+        fallback: dst.is_some().then_some(&data),
+    };
+    // Only the unchecked entry can reach this memory access. It guarantees
+    // the active addresses, and ordered() branches around each inactive lane.
+    let result = memory.ordered(b);
+    if let Some(dst) = dst {
+        for (&var, value) in vars.get(dst).iter().zip(result) {
+            b.def_var(var, value);
+        }
+    }
 }
 
 pub(super) fn raw_i32(
@@ -1324,21 +1356,23 @@ impl Memory<'_> {
                 b.switch_to_block(access);
                 next
             });
-            let index = match self.address {
+            let ptr = match self.address {
                 Lanes::Contiguous(base) => {
                     let i = part * usize::from(chunk_lanes) + usize::from(lane);
-                    b.ins().iadd_imm(base, i as i64)
+                    let index = b.ins().iadd_imm(base, i as i64);
+                    self.pointer(b, index)
                 }
                 Lanes::Indexed(parts) => {
                     let i = b.ins().extractlane(parts[part], lane);
-                    if self.element.bytes() == 8 {
+                    let index = if self.element.bytes() == 8 {
                         i
                     } else {
                         b.ins().uextend(I64, i)
-                    }
+                    };
+                    self.pointer(b, index)
                 }
+                Lanes::NativeAddresses(parts) => b.ins().extractlane(parts[part], lane),
             };
-            let ptr = self.pointer(b, index);
             if let Some(values) = self.values {
                 let item = b.ins().extractlane(values[part], lane);
                 b.ins().store(MemFlags::new(), item, ptr, 0);

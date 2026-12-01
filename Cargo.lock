@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "lancy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "filecheck",
  "iced-x86",
@@ -925,7 +925,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "splice-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "splice-target",
  "thiserror 2.0.21",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "splice-cranelift"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "splice-jit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gimli",
  "libc",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "splice-kernel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "splice-core",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "splice-lancy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "lancy",
  "splice-core",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "splice-llvm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cc",
  "inkwell",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "splice-macros"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "splice-target"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "splice-test-fixtures"
