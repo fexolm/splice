@@ -169,8 +169,10 @@ impl Builder {
                 ptr: pair[0],
                 len: pair[1],
                 // A struct past 255 bytes is modeled as a slice of smaller
-                // elements, which bounds proofs only see less of.
-                element: kind.element().bytes().min(u8::MAX as usize) as u8,
+                // elements, which bounds proofs only see less of. A struct
+                // without fields is never loaded or stored, so the one byte
+                // it is modeled as bounds no access.
+                element: kind.element().bytes().clamp(1, u8::MAX as usize) as u8,
                 writable: kind.writable(),
             })
             .collect();

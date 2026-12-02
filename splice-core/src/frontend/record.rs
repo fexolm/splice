@@ -63,9 +63,14 @@ impl Record {
         let (ty, first) = project(element, path)?;
         let leaves = match element {
             DataType::Scalar(_) => vec![builder.load(slice, index)?],
-            DataType::Struct(_) => (first..first + ty.leaf_count())
-                .map(|field| builder.load_field(slice, index, field))
-                .collect::<Result<_>>()?,
+            DataType::Struct(_) => {
+                if ty.leaf_count() == 0 {
+                    builder.check_index(slice, index)?;
+                }
+                (first..first + ty.leaf_count())
+                    .map(|field| builder.load_field(slice, index, field))
+                    .collect::<Result<_>>()?
+            }
         };
         Ok(Self { ty, leaves })
     }
@@ -93,6 +98,9 @@ impl Record {
         match element {
             DataType::Scalar(_) => builder.store(slice, index, self.leaves[0]),
             DataType::Struct(_) => {
+                if self.leaves.is_empty() {
+                    builder.check_index(slice, index)?;
+                }
                 for (field, &value) in (first..).zip(&self.leaves) {
                     builder.store_field(slice, index, field, value)?;
                 }

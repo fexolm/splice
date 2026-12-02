@@ -454,3 +454,34 @@ fn layouts_are_rustc_layouts() {
     assert_eq!(Id::TYPE, DataType::Scalar(ScalarType::U32));
     assert_eq!(Particle::TYPE.check(), Ok(()));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, KernelType)]
+struct Empty {}
+
+/// An element without fields reads and writes no scalar, but indexing
+/// past the end still traps, as in Rust.
+#[kernel]
+fn empty_elements(xs: &mut [Empty], k: i32) -> i32 {
+    let e = xs[k as usize];
+    xs[k as usize] = e;
+    1
+}
+
+#[test]
+fn empty_elements_trap_out_of_bounds() {
+    fn check<B: Codegen<Output: Executable>>() {
+        for code in builds!(empty_elements, B) {
+            for (n, k) in [(3, 0), (3, 2), (3, 3), (0, 0), (2, 7)] {
+                let mut xs = vec![Empty {}; n];
+                let result = code.call(empty_elements::CallArgs { xs: &mut xs, k });
+                let wanted = if (k as usize) < n {
+                    Ok(1)
+                } else {
+                    Err(CallError::Trap(Trap::Bounds))
+                };
+                assert_eq!(result, wanted, "{n} elements, k {k}");
+            }
+        }
+    }
+    splice_testkit::each_backend!(B => check::<B>());
+}
