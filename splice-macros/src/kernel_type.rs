@@ -160,7 +160,9 @@ pub(crate) fn expand(item: DeriveInput, root: &Path) -> Result<TokenStream> {
     });
     Ok(quote! {
         #fields
-        impl #params #root::KernelData for #name #args #data_where {
+        // SAFETY: the layout is rustc's: `size_of`, `align_of` and
+        // `offset_of!` of this type, with each field's own `KernelData` type.
+        unsafe impl #params #root::KernelData for #name #args #data_where {
             const TYPE: #hir::DataType = #value;
         }
         #pod
