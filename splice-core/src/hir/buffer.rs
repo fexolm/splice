@@ -574,7 +574,9 @@ mod tests {
         #[repr(transparent)]
         #[derive(Clone, Copy)]
         struct Wrapped(i32);
-        impl crate::KernelData for Wrapped {
+        // SAFETY: `Wrapped` is a transparent `i32`.
+        #[allow(unsafe_code)]
+        unsafe impl crate::KernelData for Wrapped {
             const TYPE: DataType = DataType::Scalar(ScalarType::I32);
         }
 

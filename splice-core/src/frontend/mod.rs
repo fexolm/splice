@@ -390,6 +390,18 @@ impl dyn KernelBuilder + '_ {
         self.slice_range(slice, end, slice.len)
     }
 
+    /// Trap unless `index` is below `slice.len`, as Rust indexing does: for
+    /// an access that reads or writes no scalar, such as an element of a
+    /// struct without fields.
+    pub fn check_index(&mut self, slice: Slice, index: Reg) -> crate::Result<()> {
+        let inside = self.binary(Binary::Lt, index, slice.len)?;
+        let (next, fail) = (self.label()?, self.label()?);
+        self.branch(inside, next, fail)?;
+        self.mark(fail)?;
+        self.trap_bounds()?;
+        self.mark(next)
+    }
+
     pub fn branch_if_false(&mut self, cond: Reg, otherwise: Label) -> crate::Result<()> {
         let next = self.label()?;
         self.branch(cond, next, otherwise)?;

@@ -40,8 +40,15 @@ pub trait KernelType {
 /// kernel scalar, or a `Copy` struct whose fields are kernel data.
 /// `#[derive(KernelType)]` implements it for such a struct with the layout
 /// rustc chose (no `repr(C)` is needed), and for a `transparent` newtype as
-/// its field's scalar. Implement it only through the derive: a layout that
-/// differs from the type's would address memory outside its values.
+/// its field's scalar.
+///
+/// # Safety
+///
+/// `TYPE` must describe the type exactly: its size and alignment, and for
+/// every field its offset and a type whose values are valid at that offset.
+/// Kernels load and store fields as `TYPE` says, so a wrong layout reads
+/// misaligned or uninitialized memory, or writes invalid values. Implement
+/// it only through the derive, which takes the layout from rustc.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not kernel data",
     label = "not a kernel scalar or a Copy struct of kernel data",
@@ -49,14 +56,17 @@ pub trait KernelType {
             whose fields are kernel data; references, slices, arrays, enums, `Option` and \
             `Result` are not supported as kernel data yet"
 )]
-pub trait KernelData: Copy {
+#[allow(unsafe_code)]
+pub unsafe trait KernelData: Copy {
     /// The layout of a value: its scalar, or its struct's fields.
     const TYPE: hir::DataType;
 }
 
 macro_rules! kernel_data {
     ($($ty:ty),*) => {$(
-        impl KernelData for $ty {
+        // SAFETY: a kernel scalar's layout is the Rust primitive's.
+        #[allow(unsafe_code)]
+        unsafe impl KernelData for $ty {
             const TYPE: hir::DataType = hir::DataType::Scalar(<$ty as KernelScalar>::TYPE);
         }
     )*};
